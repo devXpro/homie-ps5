@@ -42,7 +42,7 @@ func TestToolList(t *testing.T) {
 		"ps5_status":     {readOnly: true},
 		"ps5_wake":       {timeout: 90},
 		"ps5_standby":    {},
-		"ps5_home":       {},
+		"ps5_home":       {timeout: 90},
 		"ps5_press":      {timeout: 60, destructive: true},
 		"ps5_type":       {},
 		"ps5_launch":     {timeout: 120},
@@ -190,7 +190,7 @@ func TestFullRound(t *testing.T) {
 	}
 	got := slices.DeleteFunc(c.log()[before:], func(s string) bool { return strings.HasPrefix(s, "status ") })
 	want := []string{
-		"home", "press up(wait 500ms),up,right,right,cross", "wait-keyboard", "type astro bot +submit", "press cross",
+		"home", "press triangle(wait 500ms),cross", "wait-keyboard", "type astro bot +submit", "press cross",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("launch calls\n%v\nwant\n%v", got, want)

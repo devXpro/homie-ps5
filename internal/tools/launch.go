@@ -81,7 +81,9 @@ func (h *handlers) launch(ctx context.Context, req *mcp.CallToolRequest, in laun
 	case err == nil:
 	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
 		return failed("The on-screen keyboard did not open after the search path of the launch macro, so nothing was "+
-			"typed. The path probably misses the search field on %s: look at ps5_screenshot and fix it with ps5_macro_set.", c.Name)
+			"typed. Look at ps5_screenshot: if %s does not show the search with its keyboard, fix the path with "+
+			"ps5_macro_set; if it does, the console did not report its keyboard over Remote Play, and typing cannot "+
+			"work on it.", c.Name)
 	default:
 		return explain(c, err), nil, nil
 	}

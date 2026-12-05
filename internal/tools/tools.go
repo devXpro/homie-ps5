@@ -73,13 +73,14 @@ func New(env Env, version string) *mcp.Server {
 		InputSchema: object(map[string]any{"ps5": ps5Prop}),
 		Annotations: command(),
 	}, "Режим покоя", "Приставка перейдёт в режим покоя.", ps5Label), h.standby)
-	mcp.AddTool(s, ru(&mcp.Tool{
+	// Home wakes a console in rest mode first, which takes as long as ps5_wake.
+	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
 		Name:        "ps5_home",
 		Title:       "Go to the home screen",
 		Description: "Takes a console to its home screen; a running game keeps running in the background.",
 		InputSchema: object(map[string]any{"ps5": ps5Prop}),
 		Annotations: command(),
-	}, "Домой", "Главный экран приставки.", ps5Label), h.home)
+	}, 90*time.Second), "Домой", "Главный экран приставки.", ps5Label), h.home)
 	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
 		Name:  "ps5_press",
 		Title: "Press controller buttons",

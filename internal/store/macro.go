@@ -114,12 +114,14 @@ type Macro struct {
 	PollIntervalMS int `json:"poll_interval_ms"`
 }
 
-// DefaultMacro is the launch path before anybody calibrates it. It is a guess for the current PS5 home screen: up
-// to the top bar, right to the search icon, press it; on the results, press the first one. The owner tunes it on the
-// real console with ps5_macro_set.
+// DefaultMacro is the launch path before anybody calibrates it. On the PS5 home screen triangle moves the focus
+// straight to the search icon (the magnifying glass at the top right), and cross opens the search with its on-screen
+// keyboard; this is the shortcut the PS5 guides of the gaming press describe, and it does not depend on where the
+// focus was. On the results, cross presses the first one. The owner tunes it on the real console with
+// ps5_macro_set.
 func DefaultMacro() Macro {
 	return Macro{
-		SearchPath:        []Step{{Button: ps5.ButtonUp, WaitMS: 500}, {Button: ps5.ButtonUp}, {Button: ps5.ButtonRight}, {Button: ps5.ButtonRight}, {Button: ps5.ButtonCross}},
+		SearchPath:        []Step{{Button: ps5.ButtonTriangle, WaitMS: 500}, {Button: ps5.ButtonCross}},
 		ResultPath:        []Step{{Button: ps5.ButtonCross}},
 		HomeWaitMS:        2000,
 		KeyboardTimeoutMS: 10000,

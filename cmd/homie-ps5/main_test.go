@@ -17,6 +17,36 @@ import (
 	"github.com/devXpro/homie-ps5/ps5"
 )
 
+// notImplemented is a Console that can do nothing; fakeConsole adds what the CLI tests use.
+type notImplemented struct{}
+
+var errNotImplemented = &ps5.UserError{Msg: "Talking to the console is not implemented yet in this build."}
+
+func (notImplemented) Discover(context.Context) ([]ps5.Host, error) { return nil, errNotImplemented }
+func (notImplemented) Status(context.Context, string) (ps5.Host, error) {
+	return ps5.Host{}, errNotImplemented
+}
+func (notImplemented) Register(context.Context, string, string, string) (ps5.Credentials, error) {
+	return ps5.Credentials{}, errNotImplemented
+}
+func (notImplemented) Wake(context.Context, string, ps5.Credentials) error { return errNotImplemented }
+func (notImplemented) Standby(context.Context, string, ps5.Credentials) error {
+	return errNotImplemented
+}
+func (notImplemented) Home(context.Context, string, ps5.Credentials) error { return errNotImplemented }
+func (notImplemented) Press(context.Context, string, ps5.Credentials, []tools.Step) error {
+	return errNotImplemented
+}
+func (notImplemented) Type(context.Context, string, ps5.Credentials, string, bool) error {
+	return errNotImplemented
+}
+func (notImplemented) WaitKeyboard(context.Context, string, ps5.Credentials) error {
+	return errNotImplemented
+}
+func (notImplemented) Screenshot(context.Context, string, ps5.Credentials) ([]byte, error) {
+	return nil, errNotImplemented
+}
+
 // fakeConsole is the stub console with the few methods the CLI tests use.
 type fakeConsole struct {
 	notImplemented
