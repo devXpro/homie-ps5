@@ -1,0 +1,169 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"unicode"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/devXpro/homie-ps5/internal/store"
+	"github.com/devXpro/homie-ps5/ps5"
+)
+
+// launch runs the launch macro (docs/PLAN.md section 3.4): wake if needed, home, the search path, wait for the
+// keyboard, type the name, the result path, then poll the console until it reports the app running. Every step logs
+// at DEBUG, so a live run shows where it went wrong.
+func (h *handlers) launch(ctx context.Context, req *mcp.CallToolRequest, in launchArgs) (result, any, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return failed("Say which game or app to launch in name.")
+	}
+	if len([]rune(name)) > maxText {
+		return failed("The name is longer than %d characters.", maxText)
+	}
+	c, r := h.pick(in.PS5)
+	if r != nil {
+		return r, nil, nil
+	}
+	macro, err := h.env.Store.Macro()
+	if err != nil {
+		return failed("Could not read the launch macro: %v.", err)
+	}
+	log := slog.With("console", c.ID, "app", name)
+
+	host, err := h.status(ctx, c, statusTimeout)
+	if err != nil {
+		return explain(c, err), nil, nil
+	}
+	log.Debug("launch: status", "state", host.State, "running", host.RunningAppName)
+	if host.State == ps5.StateOn && sameTitle(host.RunningAppName, name) {
+		h.remember(c, host)
+		return done(fmt.Sprintf("%s is already running on %s.", host.RunningAppName, c.Name),
+			map[string]any{"ps5": c.ID, "running_app": host.RunningAppName})
+	}
+	if host.State != ps5.StateOn {
+		progress(ctx, req, "Waking the console", "Включаю приставку")
+		log.Debug("launch: waking")
+		if r := h.wakeUp(ctx, c); r != nil {
+			return r, nil, nil
+		}
+	}
+
+	step := func(what string, fn func() error) result {
+		log.Debug("launch: " + what)
+		if err := fn(); err != nil {
+			log.Debug("launch: "+what+" failed", "err", err)
+			return explain(c, err)
+		}
+		return nil
+	}
+	con, addr, creds := h.env.Console, c.Addr, c.Credentials
+
+	progress(ctx, req, "Opening the search", "Открываю поиск")
+	if r := step("home", func() error { return con.Home(ctx, addr, creds) }); r != nil {
+		return r, nil, nil
+	}
+	if err := sleep(ctx, macro.HomeWait()); err != nil {
+		return explain(c, err), nil, nil
+	}
+	if r := step("search path", func() error { return con.Press(ctx, addr, creds, toSteps(macro.SearchPath)) }); r != nil {
+		return r, nil, nil
+	}
+	kctx, cancel := context.WithTimeout(ctx, macro.KeyboardTimeout())
+	err = con.WaitKeyboard(kctx, addr, creds)
+	cancel()
+	log.Debug("launch: wait for the keyboard", "err", err)
+	switch {
+	case err == nil:
+	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		return failed("The on-screen keyboard did not open after the search path of the launch macro, so nothing was "+
+			"typed. The path probably misses the search field on %s: look at ps5_screenshot and fix it with ps5_macro_set.", c.Name)
+	default:
+		return explain(c, err), nil, nil
+	}
+
+	progress(ctx, req, "Searching for "+name, "Ищу «"+name+"»")
+	if r := step("type the name", func() error { return con.Type(ctx, addr, creds, name, true) }); r != nil {
+		return r, nil, nil
+	}
+	if err := sleep(ctx, macro.ResultsWait()); err != nil {
+		return explain(c, err), nil, nil
+	}
+	if r := step("result path", func() error { return con.Press(ctx, addr, creds, toSteps(macro.ResultPath)) }); r != nil {
+		return r, nil, nil
+	}
+
+	progress(ctx, req, "Waiting for the game to start", "Жду запуска игры")
+	last, ok, err := h.waitRunning(ctx, c, name, macro)
+	if err != nil {
+		return explain(c, err), nil, nil
+	}
+	if ok {
+		app := store.App{TitleID: last.RunningAppTitleID, Name: last.RunningAppName, LastLaunched: h.env.now()}
+		if err := h.env.Store.RememberApp(c.ID, app); err != nil {
+			log.Warn("could not remember the launched app", "err", err)
+		}
+		return done(fmt.Sprintf("Launched %s on %s.", last.RunningAppName, c.Name),
+			map[string]any{"ps5": c.ID, "running_app": last.RunningAppName})
+	}
+	h.remember(c, last)
+	data := map[string]any{"ps5": c.ID}
+	if last.State == ps5.StateOn && last.RunningAppName != "" {
+		data["running_app"] = last.RunningAppName
+	}
+	return mismatch(c, name, last), data, nil
+}
+
+// waitRunning polls the console until it reports an app that matches name, for as long as the macro allows. It
+// returns the last answer and whether it matched; the error is the caller's context ending.
+func (h *handlers) waitRunning(ctx context.Context, c store.Console, name string, macro store.Macro) (ps5.Host, bool, error) {
+	vctx, cancel := context.WithTimeout(ctx, macro.VerifyTimeout())
+	defer cancel()
+	var last ps5.Host
+	for {
+		host, err := h.env.Console.Status(vctx, c.Addr)
+		slog.Debug("launch: poll", "console", c.ID, "state", host.State, "running", host.RunningAppName, "err", err)
+		if err == nil {
+			last = host
+			if host.State == ps5.StateOn && sameTitle(host.RunningAppName, name) {
+				return host, true, nil
+			}
+		}
+		if err := sleep(vctx, macro.PollInterval()); err != nil {
+			return last, false, ctx.Err() // nil when only the macro's own limit ended
+		}
+	}
+}
+
+// mismatch is the result of a launch that ended with something else running (or nothing).
+func mismatch(c store.Console, name string, last ps5.Host) result {
+	switch {
+	case last.State == ps5.StateOn && last.RunningAppName != "":
+		return fail("The launch path ran, but %s is running %s, not %q. The first search result was probably "+
+			"something else: fix the launch path with ps5_macro_set, or try a more exact name.", c.Name, last.RunningAppName, name)
+	case last.State == ps5.StateOn:
+		return fail("The launch path ran, but %s does not report any app running. The game may still be loading; "+
+			"check with ps5_status, or fix the launch path with ps5_macro_set.", c.Name)
+	}
+	return fail("The launch path ran, but %s is not on any more. Check it and try again.", c.Name)
+}
+
+// sameTitle reports whether two app names are the same title: without case, spaces and punctuation, one contains the
+// other ("Astro Bot" and "ASTRO BOT™", or "Spider-Man" and "Marvel's Spider Man 2").
+func sameTitle(a, b string) bool {
+	a, b = normalize(a), normalize(b)
+	return a != "" && b != "" && (strings.Contains(a, b) || strings.Contains(b, a))
+}
+
+func normalize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}

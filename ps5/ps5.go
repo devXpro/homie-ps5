@@ -1,6 +1,12 @@
 // Package ps5 holds the types shared by the Remote Play packages and the plugin. It has no dependency on Homie.
 package ps5
 
+import (
+	"encoding/hex"
+	"errors"
+	"strings"
+)
+
 // State of a console as discovery sees it.
 type State string
 
@@ -25,18 +31,36 @@ type Host struct {
 }
 
 // Credentials are what registration returns and what wake and a session need. The store persists them.
+// RegistKey, RPKey and APKey are secrets: never log them or put them in an error.
 type Credentials struct {
-	HostID    string // hex
-	HostName  string
-	ServerMAC string
-	RegistKey string // RP-RegistKey as the console sends it (hex string)
-	RPKeyType int
-	RPKey     []byte // 16 bytes, the "morning"
+	HostID    string // host-id from discovery, hex
+	HostName  string // PS5-Nickname from registration, else host-name from discovery
+	ServerMAC string // PS5-Mac as the console sends it, 12 hex digits
+	RegistKey string // PS5-RegistKey as the console sends it: hex of ASCII hex digits; see DecodeRegistKey
+	RPKeyType int    // RP-KeyType
+	RPKey     []byte // RP-Key, 16 bytes, the "morning" of the session cipher
 	APSSID    string
 	APBSSID   string
 	APKey     string
 	APName    string
-	AccountID string // PSN account ID, base64 of 8 bytes, as the owner entered it
+	AccountID string // PSN account ID, base64 of 8 bytes, as the owner entered it (normalized to padded standard base64)
+}
+
+// DecodeRegistKey returns the registration key as the 16 bytes a session authenticates with (chiaki-ng
+// rp_regist_key, the plaintext of RP-Auth): the bytes of the RegistKey hex, padded with zeros. Those bytes are
+// themselves ASCII hex digits, usually 8 (registKey "3265626635333964" is the key "2ebf539d"). The error never
+// contains the key.
+func DecodeRegistKey(registKey string) ([16]byte, error) {
+	var key [16]byte
+	b, err := hex.DecodeString(strings.TrimSpace(registKey))
+	if err != nil {
+		return key, errors.New("the registration key is not hex; register the console again")
+	}
+	if len(b) == 0 || len(b) > len(key) {
+		return key, errors.New("the registration key has a wrong length; register the console again")
+	}
+	copy(key[:], b)
+	return key, nil
 }
 
 // Button is a controller button.
