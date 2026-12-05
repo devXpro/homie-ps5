@@ -981,7 +981,6 @@ func TestStreamFakeConsole(t *testing.T) {
 	if m := fc.waitMsg(t, pb.TakionMessage_HEARTBEAT); m.channel != channelControl || !m.macOK {
 		t.Fatalf("heartbeat %+v", m)
 	}
-	s.ReportFrameStats(9, 1)
 	waitFor(t, fc.congestion, "congestion report")
 
 	// Close says goodbye
@@ -1128,6 +1127,65 @@ func TestDialHandshakeCanceled(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("Dial took %v", d)
+	}
+}
+
+// sendBadMAC sends data as sendRaw does, with its MAC spoiled.
+func (fc *fakeConsole) sendBadMAC(data []byte) {
+	fc.mu.Lock()
+	seq := fc.seq
+	fc.seq++
+	keyPos := fc.nextKeyPosLocked(len(data))
+	buf := formatData(fc.clientTag, keyPos, 1, seq, channelControl, data, false)
+	fc.macLocked(buf, keyPos)
+	fc.mu.Unlock()
+	buf[5] ^= 0xff // the first byte of the GMAC
+	fc.write(buf)
+}
+
+// TestDialWrongMAC: a STREAMINFO with a wrong MAC is dropped; the timeout counts the drops and the log warns once.
+func TestDialWrongMAC(t *testing.T) {
+	fc := newFakeConsole(t)
+	logs := &lockedBuffer{}
+	cfg := Config{HandshakeKey: mustHex(t, testHandshakeKeyHx), Logger: slog.New(slog.NewTextHandler(logs, nil))}
+	_, err := dial(t, fc, cfg, func(*pb.BigPayload) {
+		fc.send(t, fc.bang(t, true))
+		fc.sendBadMAC(pyRemoteData1[26:])
+		fc.sendBadMAC(pyRemoteData1[26:])
+	})
+	if err == nil || !strings.Contains(err.Error(), "no STREAMINFO") ||
+		!strings.Contains(err.Error(), "2 packets were dropped for a wrong MAC") {
+		t.Fatalf("Dial: %v", err)
+	}
+	if n := strings.Count(logs.String(), "level=WARN msg=\"takion: dropping packets with a wrong MAC\""); n != 1 {
+		t.Errorf("%d warnings:\n%s", n, logs)
+	}
+}
+
+// TestCongestionCountsVideo: the congestion reports count the video units while no AV handler is set.
+func TestCongestionCountsVideo(t *testing.T) {
+	fc := newFakeConsole(t)
+	s, err := dial(t, fc, Config{HandshakeKey: mustHex(t, testHandshakeKeyHx)}, streaming(t, fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.LastReceived()
+	time.Sleep(10 * time.Millisecond)
+	for i := range uint16(4) {
+		fc.sendAV(true, i, []byte("one unit"))
+	}
+	received := 0
+	deadline := time.After(3 * time.Second)
+	for received < 3 { // frames 0 to 2, each counted when the next one starts
+		select {
+		case p := <-fc.congestion:
+			received += int(binary.BigEndian.Uint16(p[3:]))
+		case <-deadline:
+			t.Fatalf("the congestion reports counted %d video units, want 3", received)
+		}
+	}
+	if !s.LastReceived().After(before) {
+		t.Errorf("LastReceived %v did not move from %v", s.LastReceived(), before)
 	}
 }
 

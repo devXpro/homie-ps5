@@ -50,6 +50,9 @@ const (
 
 	// searchToRequest is chiaki-ng's SEARCH_REQUEST_SLEEP_MS: the console does not take the request at once.
 	searchToRequest = 100 * time.Millisecond
+	// searchResend is how often the search goes out again while the console does not answer: chiaki-ng sends it
+	// once, but one lost UDP datagram should not fail a registration.
+	searchResend = 500 * time.Millisecond
 
 	// clientType is chiaki-ng's client_type for the account ID registration (PS4 8.0+ and PS5).
 	clientType = "dabfa2ec873de5839bee8d3f4c0239c4282c07c25c6077a2931afcf0adc0d34f"
@@ -169,7 +172,7 @@ func (r *Registrar) Register(ctx context.Context, addr, accountID, pin string) (
 	if err != nil {
 		return ps5.Credentials{}, err
 	}
-	creds, err := parseResult(ps5Variant, req.cipher.Decrypt(0, body))
+	creds, err := parseResult(r.log(), ps5Variant, req.cipher.Decrypt(0, body))
 	if err != nil {
 		return ps5.Credentials{}, err
 	}
@@ -273,18 +276,30 @@ func (r *Registrar) search(ctx context.Context, ip string) (*net.UDPAddr, error)
 	defer stop()
 
 	log := r.log()
-	if _, err := conn.Write(append([]byte(ps5Variant.search), 0)); err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) {
-			return nil, notWaiting
-		}
-		return nil, fmt.Errorf("regist: send the search to %s: %w", raddr, err)
-	}
-	log.DebugContext(ctx, "regist: search sent", "to", raddr.String(), "local", conn.LocalAddr().String())
-	if err := conn.SetReadDeadline(time.Now().Add(r.timeout())); err != nil {
-		return nil, fmt.Errorf("regist: %w", err)
-	}
+	deadline := time.Now().Add(r.timeout())
+	var next time.Time // when the search goes out again
 	buf := make([]byte, 0x100)
 	for {
+		if now := time.Now(); !now.Before(next) {
+			if _, err := conn.Write(append([]byte(ps5Variant.search), 0)); err != nil {
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					return nil, notWaiting
+				}
+				return nil, fmt.Errorf("regist: send the search to %s: %w", raddr, err)
+			}
+			log.DebugContext(ctx, "regist: search sent", "to", raddr.String(), "local", conn.LocalAddr().String())
+			next = now.Add(searchResend)
+		}
+		readUntil := next
+		if deadline.Before(readUntil) {
+			readUntil = deadline
+		}
+		if err := conn.SetReadDeadline(readUntil); err != nil {
+			return nil, fmt.Errorf("regist: %w", err)
+		}
+		if ctx.Err() != nil { // ctx's AfterFunc may have set its deadline before the one above
+			return nil, ctx.Err()
+		}
 		n, from, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -292,6 +307,9 @@ func (r *Registrar) search(ctx context.Context, ip string) (*net.UDPAddr, error)
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
+				if time.Now().Before(deadline) {
+					continue
+				}
 				log.DebugContext(ctx, "regist: no search answer", "from", raddr.String())
 				return nil, notWaiting
 			}
@@ -471,7 +489,7 @@ func refusal(resp response) error {
 
 // parseResult reads the decrypted answer (regist_parse_response_payload). RegistKey, RP-Key and Mac are required,
 // as in chiaki-ng. Error messages name keys, never values.
-func parseResult(v variant, plain []byte) (ps5.Credentials, error) {
+func parseResult(log *slog.Logger, v variant, plain []byte) (ps5.Credentials, error) {
 	var c ps5.Credentials
 	var haveRegistKey, haveRPKey, haveMAC bool
 	if i := bytes.IndexByte(plain, 0); i >= 0 {
@@ -502,9 +520,11 @@ func parseResult(v variant, plain []byte) (ps5.Credentials, error) {
 			}
 			c.RegistKey, haveRegistKey = value, true
 		case "RP-KeyType":
+			// chiaki-ng reads it with strtoul(value, NULL, 0) and goes on with 0 when it is no number
 			t, err := strconv.ParseUint(strings.TrimSpace(value), 0, 32)
 			if err != nil {
-				return c, errors.New("regist: the PS5's RP-KeyType is malformed")
+				log.Debug("regist: the PS5's RP-KeyType is no number, taking 0")
+				t = 0
 			}
 			c.RPKeyType = int(t)
 		case "RP-Key":

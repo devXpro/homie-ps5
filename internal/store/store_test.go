@@ -172,6 +172,7 @@ func TestMacro(t *testing.T) {
 		"slow keyboard":  {KeyboardTimeoutMS: maxKeyboard + 1},
 		"fast poll":      {PollIntervalMS: 1},
 		"negative wait":  {HomeWaitMS: -1},
+		"three crosses":  {ResultPath: []Step{{Button: "cross"}, {Button: "down"}, {Button: "cross"}, {Button: "cross"}}},
 	} {
 		if name == "too many steps" {
 			for i := range bad.SearchPath {

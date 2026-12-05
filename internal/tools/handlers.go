@@ -43,6 +43,8 @@ func sentence(name string, host ps5.Host) string {
 		return name + " is on."
 	case ps5.StateStandby:
 		return name + " is in rest mode."
+	case ps5.StateUnknown:
+		return name + " answers, but with a state this plugin does not know; try again in a moment."
 	}
 	return name + " is off or not on the network."
 }
@@ -66,7 +68,7 @@ func (h *handlers) list(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (
 			it := Item{ID: c.ID, Name: c.Name}
 			var what string
 			switch {
-			case err != nil:
+			case err != nil || host.State == ps5.StateUnknown:
 				it.State, what = "unknown", "not known"
 			case host.State == ps5.StateOn:
 				it.State, what = "on", "on"

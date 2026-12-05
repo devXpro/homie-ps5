@@ -297,7 +297,7 @@ func TestLaunchFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.console.afterPress = func(c *fakeConsole, steps []Step) {
-			if len(steps) == 2 {
+			if steps[0].Button == ps5.ButtonCross {
 				c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = "Astro Bot" })
 			}
 		}
@@ -310,8 +310,30 @@ func TestLaunchFailures(t *testing.T) {
 				presses = append(presses, c)
 			}
 		}
-		if want := []string{"press triangle(hold 200ms)", "press down,cross(wait 50ms)"}; !slices.Equal(presses, want) {
+		// The result path goes one press at a time.
+		if want := []string{"press triangle(hold 200ms)", "press down", "press cross(wait 50ms)"}; !slices.Equal(presses, want) {
 			t.Errorf("presses %v, want %v", presses, want)
+		}
+	})
+	t.Run("the Store opens", func(t *testing.T) {
+		f := newFixture(t, living)
+		if _, err := f.store.SetMacro(store.Macro{
+			SearchPath: []store.Step{{Button: "triangle"}, {Button: "cross"}}, ResultPath: []store.Step{{Button: "cross"}, {Button: "cross"}},
+			HomeWaitMS: 1, KeyboardTimeoutMS: 100, ResultsWaitMS: 1, VerifyTimeoutMS: 200, PollIntervalMS: 10,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.console.afterPress = func(c *fakeConsole, steps []Step) {
+			if len(steps) == 1 { // a press of the result path: the first result was a Store item
+				c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = "PlayStation™Store" })
+			}
+		}
+		r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"})
+		if !r.isError || !strings.Contains(r.text, "after 1 of the 2 presses") || !strings.Contains(r.text, "PlayStation Store") {
+			t.Errorf("launch = %v %q", r.isError, r.text)
+		}
+		if n := slices.Index(f.console.log(), "press cross"); n < 0 || slices.Contains(f.console.log()[n+1:], "press cross") {
+			t.Errorf("calls %v: the second cross went out on the Store", f.console.log())
 		}
 	})
 }
@@ -327,6 +349,9 @@ func TestSameTitle(t *testing.T) {
 		{"Netflix", "Astro Bot", false},
 		{"", "Astro Bot", false},
 		{"™", "Astro Bot", false},
+		{"GT", "GT7", false}, // too short to be found inside another title
+		{"GT", "gt™", true},
+		{"GT7", "Gran Turismo GT7", true},
 	} {
 		if got := sameTitle(tt.a, tt.b); got != tt.want {
 			t.Errorf("sameTitle(%q, %q) = %v", tt.a, tt.b, got)
@@ -518,6 +543,12 @@ func TestListStates(t *testing.T) {
 	}
 	if c, _ := f.store.Get("ps5"); len(c.Apps) != 1 || c.Apps[0].TitleID != "PPSA1" {
 		t.Errorf("the running app was not remembered: %+v", c.Apps)
+	}
+	// A console that answers with a status code DDP does not know.
+	f.console.setHost("192.0.2.10", func(h *ps5.Host) { h.State = ps5.StateUnknown })
+	if r := f.call(t, "ps5_list", nil); !strings.Contains(r.text, "Living room PS5 (ps5) is not known.") ||
+		!strings.Contains(r.raw, `"state":"unknown"`) {
+		t.Errorf("list with a console in an unknown state = %q", r.text)
 	}
 	f.console.errs["status"] = errors.New("boom")
 	if r := f.call(t, "ps5_list", nil); !strings.Contains(r.raw, `"state":"unknown"`) {

@@ -37,6 +37,8 @@ var (
 	// wakeResend is how often wake sends WAKEUP again while the console stays asleep (chiaki-ng's GUI resends it
 	// every second).
 	wakeResend = time.Second
+	// wakeTimeout bounds how long Home and Press wait for a console in rest mode to wake up.
+	wakeTimeout = 60 * time.Second
 	// readyTimeout bounds how long a console that was just woken may refuse Remote Play before it is ready.
 	readyTimeout = 30 * time.Second
 	// readyRetry is the pause between those attempts.
@@ -46,7 +48,8 @@ var (
 	busyRetry = 11 * time.Second
 	// keyboardGrace is how long Type gives the console to report a keyboard that is open.
 	keyboardGrace = time.Second
-	// captureTimeout bounds a screenshot once the session runs.
+	// captureTimeout bounds the wait for a picture once the session runs; ffmpeg has a budget of its own (package
+	// video).
 	captureTimeout = 20 * time.Second
 	// closeGrace is how long Close lets the last command's messages reach the console before ending its session.
 	closeGrace = 500 * time.Millisecond
@@ -114,7 +117,8 @@ type Console struct {
 	capture func(ctx context.Context, src video.Source) ([]byte, error)
 
 	mu     sync.Mutex
-	slots  map[string]*slot // by console address
+	slots  map[string]*slot     // by console address
+	woken  map[string]time.Time // by console address: when wake last saw it come up
 	closed bool
 	last   time.Time // when the last command ended
 }
@@ -125,6 +129,7 @@ var _ tools.Console = (*Console)(nil)
 func New(cfg Config) *Console {
 	return &Console{
 		cfg: cfg, open: openSession, standby: session.Standby, capture: video.Capture, slots: map[string]*slot{},
+		woken: map[string]time.Time{},
 	}
 }
 
@@ -277,7 +282,9 @@ func (c *Console) do(ctx context.Context, what, addr string, creds ps5.Credentia
 }
 
 // ensureOn checks that the console is on. One in rest mode is woken when asleep is empty, else it is a
-// *ps5.UserError with that sentence; one that does not answer is a *ps5.UserError too.
+// *ps5.UserError with that sentence; one that does not answer is a *ps5.UserError too. woke is also true for a
+// console that is on because a wake (this one or an earlier Wake) brought it up less than readyTimeout ago: it may
+// still refuse Remote Play for a while.
 func (c *Console) ensureOn(ctx context.Context, addr string, creds ps5.Credentials, asleep string) (woke bool, err error) {
 	host, err := c.ddpClient().Status(ctx, addr)
 	if err != nil {
@@ -285,19 +292,44 @@ func (c *Console) ensureOn(ctx context.Context, addr string, creds ps5.Credentia
 	}
 	switch host.State {
 	case ps5.StateOn:
-		return false, nil
+		return c.justWoken(addr), nil
 	case ps5.StateStandby:
 		if asleep != "" {
 			return false, &ps5.UserError{Msg: fmt.Sprintf(asleep, addr)}
 		}
 		c.log().DebugContext(ctx, "console: in rest mode, waking it", "addr", addr)
-		return true, c.wake(ctx, addr, creds)
+		wctx, cancel := context.WithTimeout(ctx, wakeTimeout)
+		defer cancel()
+		err := c.wake(wctx, addr, creds)
+		if err != nil && ctx.Err() == nil && wctx.Err() != nil {
+			return true, &ps5.UserError{Msg: fmt.Sprintf("The PS5 at %s did not wake up. In its settings under Power "+
+				"Saving → Features Available in Rest Mode, turn on Stay Connected to the Internet and Enable Turning "+
+				"on PS5 from Network, or turn it on by hand.", addr)}
+		}
+		return true, err
 	}
-	return false, offError(addr)
+	return false, stateError(addr, host.State)
+}
+
+// justWoken reports whether a wake brought the console at addr up less than readyTimeout ago.
+func (c *Console) justWoken(addr string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, ok := c.woken[addr]
+	return ok && time.Since(at) < readyTimeout
 }
 
 func offError(addr string) error {
 	return &ps5.UserError{Msg: fmt.Sprintf("The PS5 at %s does not answer: it is off or not on this network.", addr)}
+}
+
+// stateError is offError for a console that answered, or the sentence for a state this plugin does not know.
+func stateError(addr string, state ps5.State) error {
+	if state == ps5.StateUnknown {
+		return &ps5.UserError{Msg: fmt.Sprintf("The PS5 at %s answers with a state this plugin does not know; try "+
+			"again in a moment.", addr)}
+	}
+	return offError(addr)
 }
 
 // openSession opens a session, trying again as retry allows.
@@ -383,6 +415,9 @@ func (c *Console) wake(ctx context.Context, addr string, creds ps5.Credentials) 
 		switch {
 		case err == nil:
 			c.log().DebugContext(ctx, "console: awake", "addr", addr)
+			c.mu.Lock()
+			c.woken[addr] = time.Now()
+			c.mu.Unlock()
 			return nil
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -418,7 +453,7 @@ func (c *Console) Standby(ctx context.Context, addr string, creds ps5.Credential
 		opts := c.sessionOptions()
 		return c.retry(ctx, addr, false, func() error { return c.standby(ctx, addr, creds, opts) })
 	}
-	return offError(addr)
+	return stateError(addr, host.State)
 }
 
 // Home takes the console to its home screen, waking it first when it is in rest mode.

@@ -74,6 +74,8 @@ func stateWord(s ps5.State) string {
 		return "on"
 	case ps5.StateStandby:
 		return "rest mode"
+	case ps5.StateUnknown:
+		return "unknown state"
 	}
 	return "off"
 }

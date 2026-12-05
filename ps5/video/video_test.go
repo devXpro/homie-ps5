@@ -26,6 +26,8 @@ type fakeSource struct {
 	idrErr error
 	// onIDR returns the packets to send after the n-th IDR request (from 1).
 	onIDR func(n int) []takion.AVPacket
+	// inline sends them before RequestIDR returns, instead of from a goroutine.
+	inline bool
 
 	mu      sync.Mutex
 	handler func(*takion.AVPacket)
@@ -66,7 +68,9 @@ func (f *fakeSource) RequestIDR() error {
 	n := f.idrs
 	f.mu.Unlock()
 	if f.onIDR != nil {
-		if pkts := f.onIDR(n); len(pkts) > 0 {
+		if pkts := f.onIDR(n); len(pkts) > 0 && f.inline {
+			f.send(pkts)
+		} else if len(pkts) > 0 {
 			f.wg.Add(1)
 			go func() {
 				defer f.wg.Done()
@@ -146,8 +150,24 @@ func TestCaptureKeyframe(t *testing.T) {
 	if !slices.Equal(sets, []bool{true, false}) || idrs != 1 || len(corrupt) != 0 {
 		t.Fatalf("handler %v, IDR requests %d, corrupt %v", sets, idrs, corrupt)
 	}
-	if len(stats) == 0 || stats[0] != [2]uint64{2, 0} {
+	// The stream counts the units for the congestion reports itself; a report from here would count them twice.
+	if len(stats) != 0 {
 		t.Fatalf("frame stats %v", stats)
+	}
+}
+
+// TestCaptureKeyframeAtDeadline: a keyframe that is there when ctx ends is taken, not dropped for the deadline.
+func TestCaptureKeyframeAtDeadline(t *testing.T) {
+	header, idr := fixture(t, "testsrc.264", codecH264)
+	for range 10 { // without the fix, select picks the deadline half of the time
+		f := newFake(t, header)
+		f.inline = true
+		f.onIDR = func(int) []takion.AVPacket { return framePackets(idr, 1, 0, 300, 1) }
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := captureKeyframe(ctx, discard, f, time.Minute); err != nil {
+			t.Fatalf("keyframe there at the deadline: %v", err)
+		}
 	}
 }
 
@@ -336,6 +356,9 @@ func TestCaptureBrokenFFmpeg(t *testing.T) {
 			return errors.As(err, &ue) && ue.Msg == msgSlowDecode
 		}},
 	}
+	old := decodeTimeout
+	decodeTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { decodeTimeout = old })
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			fakeFFmpeg(t, c.script)
@@ -349,9 +372,27 @@ func TestCaptureBrokenFFmpeg(t *testing.T) {
 				t.Fatalf("error %v", err)
 			}
 			if time.Since(start) > 4*time.Second {
-				t.Fatal("ffmpeg outlived ctx")
+				t.Fatal("ffmpeg outlived its time")
 			}
 		})
+	}
+}
+
+// TestCaptureLateKeyframe: a keyframe that comes just before ctx's deadline still gets ffmpeg's own time.
+func TestCaptureLateKeyframe(t *testing.T) {
+	fakeFFmpeg(t, `cat >/dev/null; sleep 0.5; printf '\377\330 a JPEG'`)
+	header, idr := fixture(t, "testsrc.264", codecH264)
+	f := newFake(t, header)
+	f.onIDR = func(n int) []takion.AVPacket {
+		if n < 2 {
+			return nil // the keyframe comes on the request after idrRetryInterval
+		}
+		return framePackets(idr, 1, 0, 300, 1)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), idrRetryInterval+300*time.Millisecond)
+	defer cancel()
+	if img, err := Capture(ctx, f); err != nil || !bytes.HasPrefix(img, []byte{0xff, 0xd8}) {
+		t.Fatalf("Capture: %q %v", img, err)
 	}
 }
 
@@ -440,6 +481,37 @@ func TestCaptureGenerated(t *testing.T) {
 			t.Logf("%s keyframe %d KB in %d units, JPEG %d KB", size, len(idr)>>10, len(idr)/1398+1, len(img)>>10)
 		})
 	}
+}
+
+// TestDecodeJPEGIntraFrame decodes a keyframe that is no IDR but a frame of I slices only (open GOP), which ffmpeg
+// holds back without -flags2 +showall.
+func TestDecodeJPEGIntraFrame(t *testing.T) {
+	ffmpeg := realFFmpeg(t)
+	cmd := exec.CommandContext(t.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", //nolint:gosec // G204: test, fixed arguments
+		"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30", "-frames:v", "6",
+		"-c:v", "libx264", "-x264-params", "keyint=3:min-keyint=3:open-gop=1:bframes=1:scenecut=0",
+		"-pix_fmt", "yuv420p", "-bsf:v", "filter_units=remove_types=6", "-f", "h264", "pipe:1")
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Skipf("ffmpeg cannot make an open-GOP H.264 stream (%v): %s", err, stderr.String())
+	}
+	header, _ := splitHeader(t, out.Bytes(), codecH264)
+	var frame []byte
+	for _, nal := range nalUnits(out.Bytes()) {
+		if len(nal) > 1 && nal[0]&0x1f == h264NALSlice && h264IntraSlice(nal[1:]) {
+			frame = slices.Concat([]byte{0, 0, 0, 1}, nal)
+			break
+		}
+	}
+	if frame == nil || !isKeyframe(codecH264, frame) {
+		t.Skip("the encoder made no I frame that is not an IDR")
+	}
+	img, err := decodeJPEG(t.Context(), discard, ffmpeg, codecH264, slices.Concat(header, frame))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkJPEG(t, img, 640, 360)
 }
 
 func TestDecodeJPEGNoPicture(t *testing.T) {

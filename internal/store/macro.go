@@ -79,6 +79,10 @@ const (
 	maxPollEvery = 5000
 )
 
+// MaxResultCross caps the cross presses of the result path: search results mix installed games with PlayStation
+// Store items, where one cross opens the item's page and the next ones could reach Purchase.
+const MaxResultCross = 2
+
 // Check validates the step and returns it with the button normalized.
 func (s Step) Check() (Step, error) {
 	b, err := ParseButton(string(s.Button))
@@ -161,6 +165,17 @@ func (m *Macro) Validate() error {
 	}
 	if m.ResultPath, err = checkPath("result_path", m.ResultPath); err != nil {
 		return err
+	}
+	crosses := 0
+	for _, s := range m.ResultPath {
+		if s.Button == ps5.ButtonCross {
+			crosses++
+		}
+	}
+	if crosses > MaxResultCross {
+		return fmt.Errorf("result_path presses cross %d times, and at most %d are allowed: search results mix "+
+			"installed games with PlayStation Store items, and more presses on a Store item could reach Purchase",
+			crosses, MaxResultCross)
 	}
 	for _, f := range []struct {
 		name     string

@@ -222,6 +222,10 @@ func (c *Client) probe(ctx context.Context, targets []*net.UDPAddr, deadline tim
 		if err := conn.SetReadDeadline(readUntil); err != nil {
 			return fmt.Errorf("ddp: %w", err)
 		}
+		// ctx may have ended since the check above, its AfterFunc's deadline replaced by this one
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, from, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			var ne net.Error
@@ -435,8 +439,8 @@ func UserCredential(registKey string) (uint64, error) {
 }
 
 // ParseAnswer parses a console's answer to a search (chiaki_discovery_srch_response_parse). Addr is left empty: the
-// caller knows where the packet came from. It fails on anything that is not "HTTP/1.1 200" or "HTTP/1.1 620", such
-// as another client's SRCH.
+// caller knows where the packet came from. It fails on anything that is not an "HTTP/1.1 <code>" answer, such as
+// another client's SRCH; a code other than 200 or 620 is ps5.StateUnknown.
 func ParseAnswer(packet []byte) (ps5.Host, error) {
 	var host ps5.Host
 	if i := bytes.IndexByte(packet, 0); i >= 0 {
@@ -459,7 +463,7 @@ func ParseAnswer(packet []byte) (ps5.Host, error) {
 	case 620:
 		host.State = ps5.StateStandby
 	default:
-		return host, fmt.Errorf("ddp: unknown status %d", code)
+		host.State = ps5.StateUnknown // chiaki-ng keeps such a host as CHIAKI_DISCOVERY_HOST_STATE_UNKNOWN
 	}
 	for line := range strings.SplitSeq(rest, "\n") {
 		line = strings.TrimSuffix(line, "\r")

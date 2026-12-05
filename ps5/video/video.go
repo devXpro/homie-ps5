@@ -1,3 +1,5 @@
+// Ported from chiaki-ng lib/src/videoreceiver.c (AGPL-3.0).
+
 // Package video takes a picture from the Remote Play video stream of a PS5: it puts video frames together from the
 // stream's packets (with FEC, as chiaki-ng's video receiver and frame processor do), waits for a keyframe and has
 // ffmpeg turn it into a JPEG.
@@ -29,20 +31,14 @@ type Source interface {
 	Info() takion.StreamInfo
 }
 
-// frameStatsReporter is what a Source may have too: the units of each frame, received and lost, for the congestion
-// reports (*takion.Stream has it).
-type frameStatsReporter interface {
-	ReportFrameStats(received, lost uint64)
-}
-
-var (
-	_ Source             = (*takion.Stream)(nil)
-	_ frameStatsReporter = (*takion.Stream)(nil)
-)
+var _ Source = (*takion.Stream)(nil)
 
 // idrRetryInterval is how often the keyframe is asked for again while none comes (chiaki-ng
 // VIDEO_IDR_RETRY_INTERVAL_MS); a frame lost for good asks at once if the last request is at least this old.
 const idrRetryInterval = time.Second
+
+// decodeTimeout bounds ffmpeg, from the moment the keyframe is there; a var so that tests can shorten it.
+var decodeTimeout = 10 * time.Second
 
 // Messages for the person.
 const (
@@ -58,9 +54,11 @@ const (
 // a JPEG (~1280x720, quality tuned for ~50-150 KB). It removes its handler (SetAVHandler(nil)) before returning.
 //
 // ffmpeg is looked up on PATH first; without it Capture returns a *ps5.UserError and does not touch src. When ctx ends
-// before a keyframe comes, the error is a *ps5.UserError too. The handler runs on the stream's goroutine and only
-// collects; RequestIDR and ReportCorruptFrame are called from Capture's goroutine. One Capture at a time per stream:
-// a second one would take the handler away from the first.
+// before a keyframe comes, the error is a *ps5.UserError too. ctx's deadline bounds only the wait for the keyframe:
+// ffmpeg then has decodeTimeout of its own, so that a keyframe that came late still gets decoded (a cancel of ctx
+// still stops it). The handler runs on the stream's goroutine and only collects; RequestIDR and ReportCorruptFrame
+// are called from Capture's goroutine. One Capture at a time per stream: a second one would take the handler away
+// from the first.
 func Capture(ctx context.Context, src Source) ([]byte, error) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -71,8 +69,16 @@ func Capture(ctx context.Context, src Source) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	img, err := decodeJPEG(ctx, log, ffmpeg, kf.codec, kf.stream)
-	if err != nil && ctx.Err() != nil {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), decodeTimeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	defer stop()
+	img, err := decodeJPEG(dctx, log, ffmpeg, kf.codec, kf.stream)
+	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, &ps5.UserError{Msg: msgSlowDecode}
 	}
 	return img, err
@@ -91,10 +97,7 @@ func captureKeyframe(ctx context.Context, log *slog.Logger, src Source, retry ti
 	if len(info.Resolutions) == 0 {
 		return keyframe{}, errors.New("video: the console announced no video stream")
 	}
-	c := newCapture(log, info)
-	if r, ok := src.(frameStatsReporter); ok {
-		c.recv.frameStats = r.ReportFrameStats
-	}
+	c := newCapture(log, info) // the congestion reports count the units in package takion, so no frameStats here
 	src.SetAVHandler(c.handle)
 	defer src.SetAVHandler(nil)
 
@@ -117,6 +120,10 @@ func captureKeyframe(ctx context.Context, log *slog.Logger, src Source, retry ti
 	for {
 		select {
 		case <-ctx.Done():
+			// a keyframe that came at the same moment is still taken
+			if _, _, kf := c.take(); kf != nil {
+				return *kf, nil
+			}
 			log.Debug("video: no keyframe before the deadline", "packets", c.packets())
 			return keyframe{}, &ps5.UserError{Msg: msgNoPicture}
 		case <-idr.C:

@@ -31,6 +31,7 @@ const usage = `usage: homie-ps5 [serve | <command> [flags] [arguments] | version
 
 Commands, for trying a console without the hub:
   discover                  search the LAN for consoles
+  psn-link                  link a PSN account and print its account ID; reads the npsso from stdin
   register                  register a console; reads the PIN from stdin
   status | wake | standby | home | apps
   press <button>...         e.g. press down down cross

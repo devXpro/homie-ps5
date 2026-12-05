@@ -185,7 +185,7 @@ func TestPyremoteplayResponse(t *testing.T) {
 	if resp.code != 200 || string(resp.body) != plain || resp.headers["connection"] != "close" {
 		t.Fatalf("readResponse = %d %q %v", resp.code, resp.body, resp.headers)
 	}
-	got, err := parseResult(ps4Variant, resp.body)
+	got, err := parseResult(slog.New(slog.DiscardHandler), ps4Variant, resp.body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,13 +287,17 @@ func TestParseResultErrors(t *testing.T) {
 		}
 		return []byte(b.String())
 	}
-	c, err := parseResult(ps5Variant, append(build(nil, ""), 0, 'x'))
+	c, err := parseResult(slog.New(slog.DiscardHandler), ps5Variant, append(build(nil, ""), 0, 'x'))
 	if err != nil || c.RPKeyType != 2 || c.RegistKey != good["PS5-RegistKey"] || c.ServerMAC != good["PS5-Mac"] ||
 		!bytes.Equal(c.RPKey, unhex(good["RP-Key"])) {
 		t.Fatalf("parseResult(good) = %+v, %v", c, err)
 	}
-	if c, err := parseResult(ps5Variant, build(map[string]string{"RP-KeyType": "0x10"}, "")); err != nil || c.RPKeyType != 16 {
+	if c, err := parseResult(slog.New(slog.DiscardHandler), ps5Variant, build(map[string]string{"RP-KeyType": "0x10"}, "")); err != nil || c.RPKeyType != 16 {
 		t.Errorf("RP-KeyType 0x10 (strtoul base 0) = %d, %v", c.RPKeyType, err)
+	}
+	// What is no number is 0, as chiaki-ng's strtoul makes it, and the registration goes on.
+	if c, err := parseResult(slog.New(slog.DiscardHandler), ps5Variant, build(map[string]string{"RP-KeyType": "two"}, "")); err != nil || c.RPKeyType != 0 {
+		t.Errorf("RP-KeyType two = %d, %v; want 0 and no error", c.RPKeyType, err)
 	}
 	for name, plain := range map[string][]byte{
 		"no regist key":   build(nil, "PS5-RegistKey"),
@@ -304,11 +308,10 @@ func TestParseResultErrors(t *testing.T) {
 		"short rp key":    build(map[string]string{"RP-Key": "0011"}, ""),
 		"hex rp key":      build(map[string]string{"RP-Key": strings.Repeat("zz", 16)}, ""),
 		"short mac":       build(map[string]string{"PS5-Mac": "0a1b"}, ""),
-		"bad key type":    build(map[string]string{"RP-KeyType": "two"}, ""),
 		"ps4 names":       []byte("PS4-RegistKey: 3132\r\nRP-Key: 00112233445566778899aabbccddeeff\r\nPS4-Mac: 0a1b2c3d4e5f\r\n"),
 		"garbage":         []byte("\x8f\x01\xfe random bytes from a wrong key"),
 	} {
-		_, err := parseResult(ps5Variant, plain)
+		_, err := parseResult(slog.New(slog.DiscardHandler), ps5Variant, plain)
 		if err == nil {
 			t.Errorf("%s: no error", name)
 			continue
@@ -331,6 +334,7 @@ func TestDefaults(t *testing.T) {
 // knobs set how the fake console behaves; they are fixed before it starts.
 type knobs struct {
 	silent bool   // ignore the search, as a PS5 does when Link Device is not open
+	lose   int    // ignore this many searches first, as if they were lost on the way
 	mute   bool   // take the request and never answer
 	result string // the plaintext of the 200 answer; "" means fakeResult
 }
@@ -421,8 +425,9 @@ func (f *fakeRegist) serveSearch() {
 		}
 		f.mu.Lock()
 		f.searches = append(f.searches, bytes.Clone(buf[:n]))
+		lost := len(f.searches) <= f.k.lose
 		f.mu.Unlock()
-		if string(buf[:n]) == "SRC3\x00" && !f.k.silent {
+		if string(buf[:n]) == "SRC3\x00" && !f.k.silent && !lost {
 			_, _ = f.udp.WriteToUDP([]byte("RES3\x00\x01\x02"), from)
 		}
 	}
@@ -637,6 +642,17 @@ func TestRegister(t *testing.T) {
 		if strings.Contains(out, secret) {
 			t.Errorf("the log contains %q:\n%s", secret, out)
 		}
+	}
+}
+
+// TestRegisterLostSearch: the search goes out again when the first one gets no answer within searchResend.
+func TestRegisterLostSearch(t *testing.T) {
+	f, _, r, _ := fixture(t, livingRoom, knobs{lose: 1})
+	if _, err := r.Register(context.Background(), "127.0.0.1", accountID, pin); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.searchLog()); n != 2 {
+		t.Errorf("%d searches, want 2", n)
 	}
 }
 

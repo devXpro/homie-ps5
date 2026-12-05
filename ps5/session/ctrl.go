@@ -156,7 +156,7 @@ func newCtrl(log *slog.Logger, conn net.Conn, c *rpcrypt.Cipher, timeout time.Du
 // without payload carries none and uses no counter.
 func message(c *rpcrypt.Cipher, counter uint64, typ uint16, payload []byte) []byte {
 	msg := make([]byte, headerSize+len(payload))
-	binary.BigEndian.PutUint32(msg, uint32(len(payload)&0xffffffff))
+	binary.BigEndian.PutUint32(msg, uint32(len(payload))) //nolint:gosec // G115: far below 4 GiB (a mask overflows int on 32-bit)
 	binary.BigEndian.PutUint16(msg[4:], typ)
 	if len(payload) > 0 {
 		copy(msg[headerSize:], c.Encrypt(counter, payload))
@@ -197,7 +197,7 @@ func (c *ctrl) sendText(text string) error {
 // textChangeRequest is the TEXT_CHANGE_REQ payload: counter, length, 0x18 zero bytes, length, the UTF-8 text.
 func textChangeRequest(counter uint32, text string) []byte {
 	b := make([]byte, textChangeRequestSize+len(text))
-	n := uint32(len(text) & 0xffffffff)
+	n := uint32(len(text)) //nolint:gosec // G115: far below 4 GiB (a mask overflows int on 32-bit)
 	binary.BigEndian.PutUint32(b[0:], counter)
 	binary.BigEndian.PutUint32(b[4:], n)
 	binary.BigEndian.PutUint32(b[0x20:], n)

@@ -474,6 +474,43 @@ func TestWakeBeforeOpen(t *testing.T) {
 	}
 }
 
+// TestWakeThenHome wakes the console with Wake before Home, as ps5_launch does: Home still gives Remote Play time to
+// get ready, until readyTimeout after the wake.
+func TestWakeThenHome(t *testing.T) {
+	f := newFixture(t, ps5.StateStandby, Config{})
+	ctx := t.Context()
+	if err := f.c.Wake(ctx, f.addr, alice); err != nil {
+		t.Fatal(err)
+	}
+	f.open.fail = []error{fmt.Errorf("refused: %w", session.ErrRefused), fmt.Errorf("silent: %w", session.ErrNoAnswer)}
+	if err := f.c.Home(ctx, f.addr, alice); err != nil || f.open.attempts() != 3 {
+		t.Fatalf("Home after Wake: %v after %d attempts", err, f.open.attempts())
+	}
+	f.open.last(t).end(errors.New("gone"))
+	f.c.mu.Lock()
+	f.c.woken[f.addr] = time.Now().Add(-2 * readyTimeout)
+	f.c.mu.Unlock()
+	f.open.fail = []error{fmt.Errorf("refused: %w", session.ErrRefused)}
+	if err := f.c.Home(ctx, f.addr, alice); !errors.Is(err, session.ErrRefused) || f.open.attempts() != 4 {
+		t.Errorf("Home long after the wake: %v after %d attempts", err, f.open.attempts())
+	}
+}
+
+// TestHomeWakeBounded: Home's wake has its own limit and a sentence that says what to turn on.
+func TestHomeWakeBounded(t *testing.T) {
+	old := wakeTimeout
+	wakeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { wakeTimeout = old })
+	f := newFixture(t, ps5.StateStandby, Config{})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// Another registration's credential does not wake it.
+	msg := userMsg(t, f.c.Home(ctx, f.addr, aliceAgain))
+	if !strings.Contains(msg, "did not wake up") || !strings.Contains(msg, "Enable Turning on PS5 from Network") {
+		t.Errorf("Home: %q", msg)
+	}
+}
+
 func TestRefusalsAreNotRetriedWithoutWake(t *testing.T) {
 	f := newFixture(t, ps5.StateOn, Config{})
 	refused := fmt.Errorf("refused: %w", session.ErrRefused)

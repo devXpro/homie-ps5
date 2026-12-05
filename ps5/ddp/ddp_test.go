@@ -3,6 +3,7 @@ package ddp_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -140,11 +141,16 @@ func TestParseAnswer(t *testing.T) {
 		t.Errorf("standby answer: %+v", standby)
 	}
 
+	// Another code is kept, as chiaki-ng keeps it, in a state of its own.
+	if h, err := ddp.ParseAnswer([]byte("HTTP/1.1 404 Not Found\nhost-id:1\n")); err != nil ||
+		h.State != ps5.StateUnknown || h.HostID != "1" {
+		t.Errorf("ParseAnswer(404) = %+v, %v; want state unknown", h, err)
+	}
+
 	for _, bad := range []string{
 		"",
 		string(ddp.SearchMessage()),
 		string(ddp.WakeMessage(1)),
-		"HTTP/1.1 404 Not Found\nhost-id:1\n",
 		"HTTP/1.0 200 Ok\nhost-id:1\n",
 		"HTTP/1.1 abc\n",
 		"\x00HTTP/1.1 200 Ok\n",
@@ -223,6 +229,43 @@ func TestDiscoverCanceled(t *testing.T) {
 	}
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("Discover returned %v after the context ended", d)
+	}
+}
+
+// cancelAt is a log handler that cancels a context when a message is logged, to end it at an exact point.
+type cancelAt struct {
+	msg    string
+	cancel context.CancelFunc
+}
+
+func (h cancelAt) Enabled(context.Context, slog.Level) bool { return true }
+func (h cancelAt) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h cancelAt) WithGroup(string) slog.Handler            { return h }
+
+func (h cancelAt) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.cancel()
+		time.Sleep(50 * time.Millisecond) // the AfterFunc of the context runs now, before the read deadline is set
+	}
+	return nil
+}
+
+// TestDiscoverCanceledBeforeRead ends ctx after the send and before the read deadline is set: Discover still returns
+// at once, not an Interval later.
+func TestDiscoverCanceledBeforeRead(t *testing.T) {
+	c := client(freeUDPPort(t))
+	c.Timeout, c.Interval = time.Minute, 3*time.Second
+	// A target the IPv4 socket cannot send to: the failure is logged between the send and the read.
+	c.Broadcast = append(c.Broadcast, netip.MustParseAddr("::1"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Log = slog.New(cancelAt{msg: "ddp: search not sent", cancel: cancel})
+	start := time.Now()
+	if _, err := c.Discover(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Discover() error = %v, want context.Canceled", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Discover returned %v after the cancel", d)
 	}
 }
 

@@ -68,6 +68,9 @@ type conn struct {
 	headWaitSeq    uint64
 	postponed      [][]byte
 
+	lastRecv   atomic.Int64  // when the last datagram came, in Unix nanoseconds
+	macDropped atomic.Uint64 // packets dropped for a wrong MAC
+
 	closing   atomic.Bool
 	closeOnce sync.Once
 	done      chan struct{}
@@ -88,6 +91,7 @@ func newConn(log *slog.Logger, udp *net.UDPConn, h connHandler, version int) (*c
 		done:     make(chan struct{}),
 	}
 	c.seqNumLocal = c.tagLocal
+	c.lastRecv.Store(time.Now().UnixNano())
 	return c, nil
 }
 
@@ -293,6 +297,7 @@ func (c *conn) receiveLoop() {
 			}
 			break
 		}
+		c.lastRecv.Store(time.Now().UnixNano())
 		if n == 0 {
 			continue // chiaki-ng ends the connection on an empty datagram; nothing sends one on purpose
 		}
@@ -343,6 +348,11 @@ func (c *conn) checkMAC(buf []byte) error {
 		return err
 	}
 	if mac != old {
+		// chiaki-ng logs each at ERROR; one warning per connection is enough to see that the keys disagree
+		if c.macDropped.Add(1) == 1 {
+			c.log.Warn("takion: dropping packets with a wrong MAC", "type", buf[0]&packetBaseTypeMask,
+				"key_pos", keyPos)
+		}
 		return errMACMismatch
 	}
 	c.keyState.commit(keyPos)

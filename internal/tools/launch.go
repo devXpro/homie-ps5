@@ -95,8 +95,23 @@ func (h *handlers) launch(ctx context.Context, req *mcp.CallToolRequest, in laun
 	if err := sleep(ctx, macro.ResultsWait()); err != nil {
 		return explain(c, err), nil, nil
 	}
-	if r := step("result path", func() error { return con.Press(ctx, addr, creds, toSteps(macro.ResultPath)) }); r != nil {
-		return r, nil, nil
+	// The result path goes one press at a time, so that a Store page that opened stops it before a press lands on
+	// Purchase.
+	for i := range macro.ResultPath {
+		if i > 0 {
+			if host, err := h.status(ctx, c, statusTimeout); err == nil && isStore(host) {
+				log.Debug("launch: the PlayStation Store is open, stopping", "presses", i, "running", host.RunningAppName)
+				return fail("The launch stopped after %d of the %d presses of the result path: %s shows the "+
+					"PlayStation Store, so the search result was a Store item and not an installed game. Nothing more "+
+					"was pressed. Check the name, or fix the result path with ps5_macro_set.", i, len(macro.ResultPath),
+					c.Name), map[string]any{"ps5": c.ID}, nil
+			}
+		}
+		if r := step(fmt.Sprintf("result path %d/%d", i+1, len(macro.ResultPath)), func() error {
+			return con.Press(ctx, addr, creds, toSteps(macro.ResultPath[i:i+1]))
+		}); r != nil {
+			return r, nil, nil
+		}
 	}
 
 	progress(ctx, req, "Waiting for the game to start", "Жду запуска игры")
@@ -155,10 +170,39 @@ func mismatch(c store.Console, name string, last ps5.Host) result {
 }
 
 // sameTitle reports whether two app names are the same title: without case, spaces and punctuation, one contains the
-// other ("Astro Bot" and "ASTRO BOT™", or "Spider-Man" and "Marvel's Spider Man 2").
+// other ("Astro Bot" and "ASTRO BOT™", or "Spider-Man" and "Marvel's Spider Man 2"). A name shorter than
+// minContained letters and digits must match whole: "Go" is not in every title with "go" in it.
 func sameTitle(a, b string) bool {
 	a, b = normalize(a), normalize(b)
-	return a != "" && b != "" && (strings.Contains(a, b) || strings.Contains(b, a))
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	return (len([]rune(b)) >= minContained && strings.Contains(a, b)) ||
+		(len([]rune(a)) >= minContained && strings.Contains(b, a))
+}
+
+// minContained is the shortest normalized name that sameTitle finds inside a longer one.
+const minContained = 3
+
+// storeTitleID is the PlayStation Store's title ID as the community's PS5 Dev Wiki lists it; no console has
+// confirmed it over DDP yet, so isStore looks at the name too.
+const storeTitleID = "NPXS40047"
+
+// isStore reports whether the console shows the PlayStation Store: its title ID, or a running app named "Store" or
+// with "PlayStation Store" in it (any case, spaces and ™ ignored). What a PS5 reports for the Store is not confirmed:
+// if it reports nothing, this sees nothing, and the cap on cross presses (store.MaxResultCross) is the only guard.
+func isStore(host ps5.Host) bool {
+	if host.State != ps5.StateOn {
+		return false
+	}
+	if strings.EqualFold(host.RunningAppTitleID, storeTitleID) {
+		return true
+	}
+	n := normalize(host.RunningAppName)
+	return n == "store" || strings.Contains(n, "playstationstore")
 }
 
 func normalize(s string) string {

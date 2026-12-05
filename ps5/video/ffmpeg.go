@@ -20,9 +20,13 @@ const scaleFilter = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ra
 // decodeJPEG runs ffmpeg on an Annex-B stream that starts with a keyframe and returns the first picture as a JPEG.
 // stdin gets the stream, stdout the JPEG; ctx bounds the run. ffmpeg still makes a picture when the decoder finds
 // errors in the frame (it conceals them); its messages go to the debug log then.
+//
+// -flags2 +showall makes the decoder output a frame that is not an IDR: the keyframe may be a frame of I slices
+// only, which older ffmpeg (5.x, as on a Raspberry Pi) holds back for want of an IDR or a recovery point.
 func decodeJPEG(ctx context.Context, log *slog.Logger, ffmpeg string, c codec, stream []byte) ([]byte, error) {
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
+		"-flags2", "+showall",
 		"-f", c.ffmpegFormat(), "-i", "pipe:0",
 		"-frames:v", "1",
 		"-vf", scaleFilter,

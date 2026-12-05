@@ -118,7 +118,8 @@ data directory (`--data-dir`, default `$HOMIE_DATA_DIR` or `./data`):
 
 ```sh
 homie-ps5 discover
-homie-ps5 register --host <ip> --account-id <base64>   # asks for the PIN on stdin
+homie-ps5 psn-link                                     # asks for the npsso on stdin, prints the account ID
+homie-ps5 register --host <ip> --account-id <base64>   # asks for the PIN on stdin; --account-id not needed after psn-link
 homie-ps5 status | wake | standby | home | apps
 homie-ps5 press down down cross
 homie-ps5 type "Astro Bot" --submit

@@ -23,7 +23,8 @@
 // state goes out as feedback state (sticks and motion, at least every 200 ms) and feedback history (button and touch
 // events, one packet per event, the last one repeated after 20, 50, 100 and 200 ms), and video and audio packets come
 // to the handler set with [Stream.SetAVHandler] with their payload decrypted. Close sends DISCONNECT and closes the
-// socket; when the console disconnects or the socket fails, [Stream.Done] closes and [Stream.Err] says why.
+// socket; when the console disconnects or the socket fails, [Stream.Done] closes and [Stream.Err] says why. A console
+// that vanished without a word only shows by its silence: [Stream.LastReceived].
 //
 // # Using a Stream
 //
@@ -36,8 +37,8 @@
 //	err = s.Tap(ctx, ps5.ButtonCross, takion.DefaultTapHold) // press, hold, release
 //
 // [Stream.SetControllerState] sets the whole controller (buttons, triggers, sticks, touches, motion) and
-// [Stream.ControllerState] reads it back; [Stream.RequestIDR], [Stream.ReportCorruptFrame] and
-// [Stream.ReportFrameStats] are for the video decoder.
+// [Stream.ControllerState] reads it back; [Stream.RequestIDR] and [Stream.ReportCorruptFrame] are for the video
+// decoder. The congestion reports count the video units themselves, whether or not a handler takes the video.
 //
 // # What the caller supplies
 //

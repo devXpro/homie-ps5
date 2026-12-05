@@ -373,9 +373,26 @@ type fakeStream struct {
 	mu     sync.Mutex
 	taps   []tapCall
 	err    error
-	closed bool // by Close, not by the console
+	closed bool      // by Close, not by the console
+	quiet  time.Time // when the console went silent; zero while it sends
 	once   sync.Once
 	done   chan struct{}
+}
+
+func (s *fakeStream) LastReceived() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.quiet.IsZero() {
+		return s.quiet
+	}
+	return time.Now()
+}
+
+// silence makes the console stop sending without a word, as one that was unplugged.
+func (s *fakeStream) silence() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quiet = time.Now()
 }
 
 type tapCall struct {

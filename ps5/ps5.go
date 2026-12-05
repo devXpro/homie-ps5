@@ -15,6 +15,7 @@ const (
 	StateOn      State = "on"      // answered 200 Ok
 	StateStandby State = "standby" // answered 620 Server Standby (rest mode)
 	StateOff     State = "off"     // did not answer
+	StateUnknown State = "unknown" // answered with another status code
 )
 
 // Host is one discovery answer.

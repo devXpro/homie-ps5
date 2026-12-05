@@ -150,6 +150,38 @@ func TestCLIRegisterAndControl(t *testing.T) {
 	}
 }
 
+// fakePSN links any token to a made-up account and keeps the tokens it got.
+type fakePSN struct{ tokens []string }
+
+func (p *fakePSN) Link(_ context.Context, npsso string) (store.PSN, error) {
+	p.tokens = append(p.tokens, npsso)
+	return store.PSN{AccountID: "AAECAwQFBgc=", RefreshToken: "made-up-refresh-token"}, nil
+}
+
+func (p *fakePSN) Games(_ context.Context, link store.PSN) ([]store.Game, store.PSN, error) {
+	return nil, link, nil
+}
+
+func TestCLIPSNLink(t *testing.T) {
+	const npsso = "made-up-npsso-abcdefghijklmnopqrstuvwxyz0123456789"
+	psn := &fakePSN{}
+	var o, e bytes.Buffer
+	a := app{
+		in: strings.NewReader(npsso + "\n"), out: &o, err: &e,
+		newEnv: func(st *store.Store) tools.Env { return tools.Env{Store: st, Console: fakeConsoleOf(), PSN: psn} },
+	}
+	if err := a.run(t.Context(), []string{"psn-link", "--data-dir", t.TempDir()}); err != nil {
+		t.Fatalf("psn-link: %v (stderr %q)", err, e.String())
+	}
+	// The question goes to stderr, the account ID to stdout, the token nowhere.
+	if !strings.Contains(o.String(), "AAECAwQFBgc=") || !strings.Contains(e.String(), "npsso") {
+		t.Errorf("stdout %q, stderr %q", o.String(), e.String())
+	}
+	if len(psn.tokens) != 1 || psn.tokens[0] != npsso || strings.Contains(o.String()+e.String(), npsso) {
+		t.Errorf("tokens %q; stdout %q, stderr %q", psn.tokens, o.String(), e.String())
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	o, rest, err := parseFlags("type", []string{"Astro", "--submit", "Bot", "-v", "--ps5", "den"})
 	if err != nil || !o.submit || !o.verbose || o.ps5 != "den" || strings.Join(rest, " ") != "Astro Bot" {

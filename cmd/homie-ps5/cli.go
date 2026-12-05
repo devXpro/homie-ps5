@@ -72,6 +72,8 @@ func toolOf(cmd string, o options, rest []string) (tool string, args map[string]
 	switch cmd {
 	case "discover":
 		return "ps5_discover", map[string]any{}, nil
+	case "psn-link":
+		return "ps5_psn_link", map[string]any{}, nil
 	case "register":
 		args = map[string]any{"host": o.host}
 		if o.host == "" {

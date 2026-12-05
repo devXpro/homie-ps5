@@ -54,6 +54,18 @@ const (
 
 var aLongTimeAgo = time.Unix(1, 0)
 
+// A console that vanished without closing anything (unplugged, off the network) is only seen by its silence: a
+// streaming console sends something many times a second. Tests shorten these.
+var (
+	// silenceTimeout is how long the stream may stay silent before the session counts as ended.
+	silenceTimeout = 5 * time.Second
+	// silenceCheck is how often watch looks.
+	silenceCheck = time.Second
+)
+
+// errSilent is the cause of a session ended by silenceTimeout.
+var errSilent = errors.New("session: the console stopped sending")
+
 // Options tune Open. The zero value is right for a PS5 on the LAN.
 type Options struct {
 	// LoginPasscode is the login passcode of the console's user, digits only, sent when the console asks for it
@@ -88,6 +100,7 @@ type stream interface {
 	Close() error
 	Done() <-chan struct{}
 	Err() error
+	LastReceived() time.Time
 }
 
 // Step is one press of a sequence.
@@ -219,7 +232,7 @@ func (o *opener) open(ctx context.Context) (*Session, error) {
 		return nil, err
 	}
 	s.stream, s.takion = st, ts
-	go s.watch()
+	go s.watch(silenceTimeout, silenceCheck)
 	o.log.DebugContext(ctx, "session: up", "addr", o.addr)
 	return s, nil
 }
@@ -397,14 +410,29 @@ func (o *opener) dialStream(ctx context.Context, ip net.IP, id string, cipher *r
 	return nil, nil, fmt.Errorf("session: stream: %w", err)
 }
 
-// watch ends the session when either channel ends.
-func (s *Session) watch() {
-	select {
-	case <-s.stream.Done():
-		s.finish(s.stream.Err())
-	case <-s.ctrl.done:
-		s.finish(s.ctrl.err)
-	case <-s.done:
+// watch ends the session when either channel ends, or when the stream stays silent for longer than silent; it looks
+// every check.
+func (s *Session) watch(silent, check time.Duration) {
+	tick := time.NewTicker(check)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.stream.Done():
+			s.finish(s.stream.Err())
+			return
+		case <-s.ctrl.done:
+			s.finish(s.ctrl.err)
+			return
+		case <-s.done:
+			return
+		case <-tick.C:
+			if quiet := time.Since(s.stream.LastReceived()); quiet > silent {
+				s.log.Debug("session: the console went silent", "addr", s.addr, "for", quiet)
+				s.finish(userError(errSilent, "The PS5 stopped answering: it was turned off, unplugged or lost the "+
+					"network. Try again."))
+				return
+			}
+		}
 	}
 }
 

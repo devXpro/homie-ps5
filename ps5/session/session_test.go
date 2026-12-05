@@ -895,6 +895,31 @@ func TestSessionEnds(t *testing.T) {
 		<-s.Done()
 		userMsg(t, s.Err())
 	})
+
+	t.Run("console goes silent", func(t *testing.T) {
+		oldTimeout, oldCheck := silenceTimeout, silenceCheck
+		silenceTimeout, silenceCheck = 200*time.Millisecond, 20*time.Millisecond
+		t.Cleanup(func() { silenceTimeout, silenceCheck = oldTimeout, oldCheck })
+		f := newFakePS5(t)
+		d := &fakeDialer{}
+		s, c := start(t, f, f.options(d))
+		time.Sleep(3 * silenceTimeout)
+		if s.alive() != nil {
+			t.Fatal("a console that sends was taken for gone")
+		}
+		// Unplugged: no FIN, no ICMP, only silence.
+		d.last(t).silence()
+		select {
+		case <-s.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the session goes on with a silent console")
+		}
+		wantUserError(t, s.Err(), "stopped answering")
+		if !errors.Is(s.Err(), errSilent) || !d.last(t).closedByUs() {
+			t.Errorf("Err: %v, stream closed %v", s.Err(), d.last(t).closedByUs())
+		}
+		c.waitClosed(t)
+	})
 }
 
 func TestStandbyEndsOnCtx(t *testing.T) {

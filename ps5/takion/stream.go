@@ -173,7 +173,8 @@ type Stream struct {
 	conn         *conn
 	stats        packetStats
 	feedback     *feedbackSender
-	cryptRemote  *gkCrypt // set and used by the receive goroutine
+	cryptRemote  *gkCrypt   // set and used by the receive goroutine
+	video        videoUnits // used by the receive goroutine
 	av           atomic.Pointer[func(p *AVPacket)]
 
 	mu                 sync.Mutex // chiaki's state_mutex
@@ -314,6 +315,10 @@ func (s *Stream) waitState(ctx context.Context, what string) error {
 		select {
 		case <-s.notify:
 		case <-timer.C:
+			if n := s.conn.macDropped.Load(); n > 0 {
+				return fmt.Errorf("takion: no %s from the console within %v (%d packets were dropped for a wrong MAC); "+
+					"start a new session and try again", what, expectTimeout, n)
+			}
 			return fmt.Errorf("takion: no %s from the console within %v; start a new session and try again", what, expectTimeout)
 		case <-ctx.Done():
 			return ctx.Err()
@@ -390,6 +395,12 @@ func (s *Stream) Err() error {
 	default:
 		return nil
 	}
+}
+
+// LastReceived is when the last datagram came from the console. A console that went away without a word (unplugged,
+// off the network) only shows by its silence: it sends something many times a second while it streams.
+func (s *Stream) LastReceived() time.Time {
+	return time.Unix(0, s.conn.lastRecv.Load())
 }
 
 func (s *Stream) alive() error {
@@ -484,10 +495,33 @@ func (s *Stream) ReportCorruptFrame(start, end uint16) error {
 	return s.sendProto(channelVideo, corruptFrameMessage(start, end))
 }
 
-// ReportFrameStats counts the units of a finished video frame for the congestion reports: received ones and lost
-// ones, as chiaki-ng's video receiver does (chiaki_packet_stats_push_generation).
-func (s *Stream) ReportFrameStats(received, lost uint64) {
-	s.stats.pushGeneration(received, lost)
+// videoUnits counts the units of the video frame being received, for the congestion reports. chiaki-ng's video
+// receiver pushes the counts of a frame when the next one starts (chiaki_frame_processor_report_packet_stats); this
+// does the same whether or not anything takes the video.
+type videoUnits struct {
+	started  bool
+	frame    uint16
+	received uint64
+	total    uint64
+}
+
+// push counts p. When p starts a new frame it returns the counts of the frame before; packets of older frames are
+// not counted, as chiaki-ng drops them.
+func (v *videoUnits) push(p *AVPacket) (received, lost uint64, done bool) {
+	switch {
+	case !v.started || seqNum16Gt(p.FrameIndex, v.frame):
+		if v.started {
+			received, lost, done = v.received, 0, true
+			if v.total > v.received {
+				lost = v.total - v.received
+			}
+		}
+		v.started, v.frame, v.received, v.total = true, p.FrameIndex, 0, uint64(p.UnitsTotal)
+	case p.FrameIndex != v.frame:
+		return 0, 0, false
+	}
+	v.received++
+	return received, lost, done
 }
 
 // takionData takes a data message from the receive goroutine (stream_connection_takion_data).
@@ -509,7 +543,11 @@ func (s *Stream) takionData(dataType DataType, data []byte) {
 
 // takionAV takes a video or audio packet from the receive goroutine (stream_connection_takion_av).
 func (s *Stream) takionAV(p *AVPacket) {
-	if !p.Video && !p.Haptics && audioUnitsOK(p) {
+	if p.Video {
+		if received, lost, done := s.video.push(p); done {
+			s.stats.pushGeneration(received, lost)
+		}
+	} else if !p.Haptics && audioUnitsOK(p) {
 		s.stats.pushSeq(p.FrameIndex)
 	}
 	h := s.av.Load()
