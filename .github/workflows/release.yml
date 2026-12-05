@@ -1,0 +1,28 @@
+name: release
+
+# A `v*` tag publishes the GitHub release: archives for darwin/linux, checksums.txt and homie-plugin.json.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload the assets with the workflow's GITHUB_TOKEN
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history and tags: GoReleaser derives the version from the tag and builds the changelog from commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # setup-go v6 installs the go.mod toolchain directive (a patched go1.26.x), not the bare go line.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2.20"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

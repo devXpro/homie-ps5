@@ -1,0 +1,9 @@
+{
+  "id": "ps5",
+  "title": "PlayStation 5",
+  "description": "Wake a PS5, put it to sleep, launch games and apps and press controller buttons over Remote Play.",
+  "binary": "homie-ps5",
+  "args": ["serve"],
+  "minHubVersion": "0.3.0",
+  "homepage": "https://github.com/devXpro/homie-ps5"
+}
