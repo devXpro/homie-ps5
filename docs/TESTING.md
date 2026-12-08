@@ -84,42 +84,57 @@ Expect, in order: session init 200, ctrl 200, a session ID, the stream handshake
 screen on the TV. A second command right after the first waits ~11 s: the console answers "busy" for a few
 seconds after a session ends, and the CLI opens a new session per command.
 
-### 6. Buttons
+### 6. Buttons and pacing
 
 ```sh
 bin/homie-ps5 press down down cross -v
-bin/homie-ps5 press triangle cross -v      # from the home screen: should open search
+bin/homie-ps5 press up up up up up up left left left left left left right right --screenshot -o path.jpg -v
 ```
 
-### 7. Typing
+The second command should end with the focus on the search icon (top right) from wherever the focus was. In the `-v`
+log every press without a `wait_ms` has a `session: press` line with `verdict` (`changed`, `unchanged`, `no signal`),
+`threshold_bytes`, `peak_bytes` and `after`. Send a few of these lines: they show whether the frame sizes tell a
+press apart on your console, which tunes `session.Pacing`. Moves that clamp at an edge (the extra `up`s) should say
+`unchanged` or `no signal` and take about 450 ms; real moves should say `changed` and go faster.
 
-Open the search (step 6), then:
+### 7. Search with the on-screen keyboard
 
 ```sh
-bin/homie-ps5 type "astro" -v
+bin/homie-ps5 search "Fortnite" -o search.jpg -v
+bin/homie-ps5 search "Ведьмак 3" -o search-ru.jpg -v
+bin/homie-ps5 search "netflix" --tab apps -o search-apps.jpg -v
 ```
 
-One of three things happens; tell which:
+Watch the TV. Expect: home, the search screen, the tab, the keyboard, the old text cleared, the text typed key by key,
+Done, results with the focus on the first one. Check on the screenshots:
 
-1. `ctrl: keyboard open` and the text appears on the TV — typing works;
-2. "No on-screen keyboard is open" — the console does not report its keyboard to Remote Play;
-3. "typing does not work over Remote Play" — the console closed the session when the keyboard was enabled.
+1. the tab: "Игры" for the first two, "Мультимедиа" for the third. The tool switches with `l1` twice (and `r1` for
+   apps), assuming `l1` stops at the first tab; if it goes round instead, say so;
+2. the text in the field, letter by letter (a lost or doubled press shows here; `session: the press did not show,
+   pressing it again` in the log marks a repeat);
+3. that 24 squares cleared the text the field kept from the search before;
+4. "Ведьмак 3": the digit comes from the lowercase Russian layout, which is assumed to show after the first letter.
 
-Cases 2 and 3 mean `launch` needs another path (the game library instead of search).
-
-### 8. Launch
+### 8. YouTube and Netflix (blind; the TV is the eyes)
 
 ```sh
-bin/homie-ps5 launch "Astro Bot" -v
+bin/homie-ps5 youtube "lofi hip hop" -o yt.jpg -v
+bin/homie-ps5 press cross -v              # only when yt.jpg shows the focus on "Место поиска: YouTube"
+bin/homie-ps5 press cross -v              # about 5 s later: plays the first video
 ```
 
-Note what the TV shows after each step of the macro. If it stops on the search results, the result path needs
-another `cross`; tune it with the admin tool *Launch macro* (`ps5_macro_set`). Search results mix installed games
-with PlayStation Store items, so keep the result path short: a single `cross` opens a Store page at worst, a
-second one could land on *Purchase*. `ps5_macro_set` refuses more than two `cross` in the result path, and `launch`
-presses it one button at a time and stops when the console reports the PlayStation Store. Whether a PS5 reports the
-Store at all is not confirmed: open a Store page by hand and run `bin/homie-ps5 status -v`; send the running app's
-name and title ID it shows (the check expects `NPXS40047` or a name with "PlayStation Store").
+Then close Netflix if it runs (home tile or search result → `options` → "Закрыть приложение"), and:
+
+```sh
+bin/homie-ps5 netflix "stranger" --profile 1 --profiles 5 -v
+```
+
+Expect on the TV: Netflix starts, the profile list, the chosen profile, Netflix search, "stranger" typed, the first
+suggestion, the first result, its page with the focus on Play/Resume, and nothing playing. If a TV plugin with
+`tv_screenshot` is in the hub, its screenshot of the TV shows each step (the TV's HDMI capture is not blocked).
+Say where it went off: the waits (8-10 s for Netflix and a profile) and the profile route (the list opens on the
+last profile) are the likely ones. Also try `homie-ps5 netflix` while Netflix runs and the console reports it in
+`status`: it must refuse and press nothing.
 
 ### 9. Screenshot
 
@@ -128,7 +143,8 @@ bin/homie-ps5 screenshot -o shot.jpg -v
 ```
 
 Expect a JPEG of the screen (720p, 50–150 KB). On a streaming app (Netflix and the like) the console sends no
-picture over Remote Play by Sony's design: the command says so.
+picture over Remote Play by Sony's design (or a black one): the command says so. The TV's own screenshot
+(`tv_screenshot` of a TV plugin, on the TV the PS5 is connected to) does show it.
 
 ### 10. Under the hub
 
