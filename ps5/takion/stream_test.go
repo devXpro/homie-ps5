@@ -1189,6 +1189,43 @@ func TestCongestionCountsVideo(t *testing.T) {
 	}
 }
 
+// TestFrameObserver: every new video frame is reported once, by its first packet, without an AV handler; audio and
+// further packets of the same frame are not.
+func TestFrameObserver(t *testing.T) {
+	fc := newFakeConsole(t)
+	s, err := dial(t, fc, Config{HandshakeKey: mustHex(t, testHandshakeKeyHx)}, streaming(t, fc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan FrameStart, 16)
+	s.SetFrameObserver(func(f FrameStart) { got <- f })
+	fc.sendAV(true, 0, []byte("unit"))
+	fc.sendAV(true, 0, []byte("unit")) // the same frame again
+	fc.sendAV(false, 1, []byte("audio"))
+	fc.sendAV(true, 1, []byte("a bigger unit"))
+	want := []FrameStart{{Index: 0, Units: 1, Bytes: 4}, {Index: 1, Units: 1, Bytes: 13}}
+	for _, w := range want {
+		select {
+		case f := <-got:
+			if f != w {
+				t.Errorf("frame %+v, want %+v", f, w)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no frame %d", w.Index)
+		}
+	}
+	s.SetFrameObserver(nil)
+	fc.sendAV(true, 2, []byte("unit"))
+	select {
+	case f := <-got:
+		t.Errorf("a frame after the observer was removed: %+v", f)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if f := frameStart(&AVPacket{Video: true, UnitsTotal: 7, UnitsFEC: 2, Data: make([]byte, 100)}); f.Units != 5 || f.Bytes != 500 {
+		t.Errorf("frameStart = %+v, want 5 units of 500 bytes", f)
+	}
+}
+
 func TestDialBadConfig(t *testing.T) {
 	if _, err := Dial(context.Background(), Config{Addr: "192.0.2.10"}); err == nil {
 		t.Fatal("Dial without a session ID")

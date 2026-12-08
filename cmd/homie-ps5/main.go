@@ -34,9 +34,10 @@ Commands, for trying a console without the hub:
   psn-link                  link a PSN account and print its account ID; reads the npsso from stdin
   register                  register a console; reads the PIN from stdin
   status | wake | standby | home | apps
-  press <button>...         e.g. press down down cross
-  type <text>               into the open on-screen keyboard; --submit presses Enter
-  launch <name>             launch a game or app by name
+  press <button>...         e.g. press down down cross; --screenshot saves a picture after them
+  search <text>             open the search, type with the D-pad, save a screenshot (--tab games|apps)
+  youtube <query>           step 1 of a YouTube video: the query up to "Место поиска: YouTube"
+  netflix <title>           open a title in Netflix, blind, up to its Play (--profile n --profiles n)
   screenshot                save a JPEG of the screen (-o shot.jpg)
   version                   print the version
 
@@ -47,8 +48,10 @@ Flags:
   --account-id <base64>     the PSN account ID (register)
   --name <name>             the console's name (register)
   --repeat <n>              run the buttons n times (press)
-  --submit                  press Enter after the text (type)
-  -o <file>                 where to save the screenshot (default screenshot.jpg)
+  --tab games|apps          the search tab (search)
+  --profile <n>, --profiles <n>  the Netflix profile from the top, and how many there are (netflix)
+  --screenshot              take a screenshot after the presses (press)
+  -o <file>                 where to save a screenshot (default screenshot.jpg)
   -v                        debug log on stderr
 `
 

@@ -176,6 +176,7 @@ type Stream struct {
 	cryptRemote  *gkCrypt   // set and used by the receive goroutine
 	video        videoUnits // used by the receive goroutine
 	av           atomic.Pointer[func(p *AVPacket)]
+	frames       atomic.Pointer[func(f FrameStart)]
 
 	mu                 sync.Mutex // chiaki's state_mutex
 	state              streamState
@@ -432,6 +433,28 @@ func (s *Stream) SetAVHandler(h func(p *AVPacket)) {
 	s.av.Store(&h)
 }
 
+// FrameStart describes a video frame by the first packet of it that arrived, before anything is decrypted or put
+// together. A static screen streams small frames; a change on screen (a focus that moves) makes larger ones, which is
+// what a caller can watch without decoding the video.
+type FrameStart struct {
+	Index uint16
+	// Units is the number of source units of the frame (FEC units not counted), at least 1.
+	Units int
+	// Bytes is Units times the size of the packet's unit: the encoded size of the frame, give or take the padding of
+	// its last unit.
+	Bytes int
+}
+
+// SetFrameObserver sets the function that hears of every new video frame, whether or not an AV handler is set. It
+// runs on the receive goroutine and must return quickly; nil removes it.
+func (s *Stream) SetFrameObserver(fn func(f FrameStart)) {
+	if fn == nil {
+		s.frames.Store(nil)
+		return
+	}
+	s.frames.Store(&fn)
+}
+
 // ControllerState returns the controller state the stream sends now.
 func (s *Stream) ControllerState() ControllerState { return s.feedback.controllerState() }
 
@@ -544,8 +567,12 @@ func (s *Stream) takionData(dataType DataType, data []byte) {
 // takionAV takes a video or audio packet from the receive goroutine (stream_connection_takion_av).
 func (s *Stream) takionAV(p *AVPacket) {
 	if p.Video {
+		newFrame := !s.video.started || seqNum16Gt(p.FrameIndex, s.video.frame)
 		if received, lost, done := s.video.push(p); done {
 			s.stats.pushGeneration(received, lost)
+		}
+		if o := s.frames.Load(); o != nil && newFrame {
+			(*o)(frameStart(p))
 		}
 	} else if !p.Haptics && audioUnitsOK(p) {
 		s.stats.pushSeq(p.FrameIndex)
@@ -556,6 +583,14 @@ func (s *Stream) takionAV(p *AVPacket) {
 	}
 	s.cryptRemote.decrypt(p.KeyPos+gkBlockSize, p.Data)
 	(*h)(p)
+}
+
+func frameStart(p *AVPacket) FrameStart {
+	units := 1
+	if p.UnitsTotal > p.UnitsFEC {
+		units = int(p.UnitsTotal - p.UnitsFEC)
+	}
+	return FrameStart{Index: p.FrameIndex, Units: units, Bytes: units * len(p.Data)}
 }
 
 // audioUnitsOK holds the checks chiaki_audio_receiver_av_packet makes before it counts a packet for the

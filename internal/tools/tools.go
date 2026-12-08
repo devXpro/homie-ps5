@@ -20,9 +20,11 @@ import (
 )
 
 const instructions = "Controls the PlayStation 5 at home: wake it, put it to rest mode, go to the home screen, press " +
-	"controller buttons, type into the on-screen keyboard, launch a game or app by name and take a screenshot. " +
-	"Leave out `ps5` when only one console is set up. Waking takes up to a minute. Streaming apps such as Netflix " +
-	"show no picture in a screenshot: Sony hides them from Remote Play."
+	"controller buttons, search for a game or app, find a video on YouTube, open a title in Netflix, and take a " +
+	"screenshot. You are the eyes: the tools press buttons in fixed, calibrated steps and return screenshots, so look " +
+	"at each one before the next step and correct with ps5_press. Leave out `ps5` when only one console is set up. " +
+	"Waking takes up to a minute. YouTube and Netflix show a black picture over Remote Play (Sony's rule), so inside " +
+	"them this plugin sees nothing. " + tvHint
 
 // Timings the tools use; tests shorten them.
 var (
@@ -85,8 +87,11 @@ func New(env Env, version string) *mcp.Server {
 		Name:  "ps5_press",
 		Title: "Press controller buttons",
 		Description: "Presses controller buttons in order, for navigating menus. Buttons: " + buttonNames() + ". " +
-			"Give plain names, or objects {button, hold_ms?, wait_ms?} to hold a button or pause after it. " +
-			"`repeat` runs the whole sequence several times, e.g. buttons [\"down\"] with repeat 5.",
+			"Give plain names, or objects {button, hold_ms?, wait_ms?} to hold a button or pause after it. Without " +
+			"wait_ms each press waits until the picture has changed and settled, or 350 ms when nothing on screen " +
+			"shows it (inside YouTube and Netflix always). `repeat` runs the whole sequence several times, e.g. " +
+			"buttons [\"down\"] with repeat 5. Set `screenshot` to get a picture of the screen after the presses, to " +
+			"check where the focus landed before the next step. " + tvHint,
 		InputSchema: object(map[string]any{
 			"ps5": ps5Prop,
 			"buttons": map[string]any{
@@ -107,37 +112,80 @@ func New(env Env, version string) *mcp.Server {
 			"repeat": map[string]any{
 				"type": "integer", "minimum": 1, "maximum": maxRepeat, "description": "Run the sequence this many times. Default 1.",
 			},
+			"screenshot": map[string]any{
+				"type": "boolean", "description": "Return a screenshot after the presses. Default false.",
+			},
 		}, "buttons"),
 		// A button press can do anything the screen offers, so it is not marked harmless.
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true)},
 	}, time.Minute), "Нажать кнопки", "Кнопки геймпада по порядку: стрелки, крестик, круг и так далее.",
-		map[string]string{"ps5": "Приставка", "buttons": "Кнопки", "repeat": "Повторов"}), h.press)
-	mcp.AddTool(s, ru(&mcp.Tool{
-		Name:  "ps5_type",
-		Title: "Type text",
-		Description: "Types text into the console's on-screen keyboard, which must already be open (a search box, a " +
-			"name field). Set `submit` to press Enter after the text. It fails when no keyboard is open.",
-		InputSchema: object(map[string]any{
-			"ps5":    ps5Prop,
-			"text":   map[string]any{"type": "string", "minLength": 1, "maxLength": maxText, "description": "The text to type."},
-			"submit": map[string]any{"type": "boolean", "description": "Press Enter after the text. Default false."},
-		}, "text"),
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
-	}, "Ввести текст", "Текст в экранную клавиатуру. Клавиатура должна быть уже открыта.",
-		map[string]string{"ps5": "Приставка", "text": "Текст", "submit": "Нажать Enter"}), h.typeText)
+		map[string]string{"ps5": "Приставка", "buttons": "Кнопки", "repeat": "Повторов", "screenshot": "Скриншот после"}),
+		h.press)
 	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
-		Name:  "ps5_launch",
-		Title: "Launch a game or app",
-		Description: "Launches a game or app by name: wakes the console if needed, opens the search, types the name, " +
-			"picks the first result and checks that it is running. Takes up to a minute or two. It fails and says " +
-			"what is running instead when the first result was something else.",
+		Name:  "ps5_search",
+		Title: "Search on the console",
+		Description: "Opens the console's search from anywhere and types `text` on the on-screen keyboard with the " +
+			"D-pad: home, up ×6, left ×6, right ×2, cross (search screen), the tab, cross (keyboard), square many " +
+			"times to clear old text, the text, r2 (Done). It wakes the console if needed and takes 20-60 s. It " +
+			"returns a screenshot with the focus on the first result: look at it. `tab` games (default) searches " +
+			"games, apps searches apps (YouTube, Netflix, Spotify...). The search screen remembers its last tab and " +
+			"the tool switches with l1/r1 assuming they stop at the ends, so check the tab in the screenshot (Игры / " +
+			"Мультимедиа). Check the typed text too: a lost press can drop or change a letter; fix it with ps5_press " +
+			"or search again. An installed game shows \"Установленные\" under its name; a Store item shows a price or " +
+			"\"Бесплатно\". To launch the first result: ps5_press cross (its page opens, focus on Играть/Начать), check " +
+			"with a screenshot that it is the right title, then ps5_press cross. Never press on a Store item with a " +
+			"price. Text: Latin or Russian letters, digits and spaces, one alphabet per call; punctuation becomes a space.",
 		InputSchema: object(map[string]any{
 			"ps5":  ps5Prop,
-			"name": map[string]any{"type": "string", "minLength": 1, "maxLength": maxText, "description": "The game or app, e.g. Astro Bot."},
-		}, "name"),
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true},
-	}, 2*time.Minute), "Запустить игру", "Найдёт игру или приложение по названию и запустит. Это займёт до пары минут.",
-		map[string]string{"ps5": "Приставка", "name": "Название"}), h.launch)
+			"text": map[string]any{"type": "string", "minLength": 1, "maxLength": maxSearch, "description": "What to search for, e.g. Astro Bot."},
+			"tab": map[string]any{
+				"type": "string", "enum": []string{tabGames, tabApps},
+				"description": "games (default) or apps.",
+			},
+		}, "text"),
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, 2*time.Minute), "Поиск на приставке", "Откроет поиск, наберёт текст экранной клавиатурой и покажет скриншот результатов.",
+		map[string]string{"ps5": "Приставка", "text": "Что искать", "tab": "Вкладка"}), h.search)
+	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
+		Name:  "ps5_youtube",
+		Title: "Find a video on YouTube",
+		Description: "Step 1 of 2 for playing a YouTube video by query: runs ps5_search with the query in the apps " +
+			"tab, presses r2 and down, and returns a screenshot. Look at it: the focus should be on \"Место поиска: " +
+			"YouTube\" (a YouTube tile). When an app also matches the query, that item sits lower, below " +
+			"\"Приложения\": move to it with ps5_press (down, screenshot true) first. Step 2: ps5_press with buttons " +
+			"[{\"button\":\"cross\",\"wait_ms\":5000},\"cross\"]: the first cross hands the query to YouTube, which " +
+			"opens its own results with the focus on the first video, the second plays it. YouTube is black over " +
+			"Remote Play, so step 2 is blind here. " + tvHint,
+		InputSchema: object(map[string]any{
+			"ps5":   ps5Prop,
+			"query": map[string]any{"type": "string", "minLength": 1, "maxLength": maxSearch, "description": "What to look for on YouTube, e.g. lofi hip hop."},
+		}, "query"),
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, 2*time.Minute), "Видео на YouTube", "Наберёт запрос в поиске приставки и подведёт к поиску в YouTube; скриншот для проверки.",
+		map[string]string{"ps5": "Приставка", "query": "Запрос"}), h.youtube)
+	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
+		Name:  "ps5_netflix",
+		Title: "Open a title in Netflix",
+		Description: "Opens a film or series in Netflix, blind (Netflix is black over Remote Play; " + tvHintShort + "), by a calibrated " +
+			"sequence: launch Netflix from the search (apps tab, \"netf\", Начать), wait, pick the profile, open " +
+			"Netflix search, type the title on its keyboard, take the first suggestion and the first result. It stops " +
+			"on the title page with the focus on Play/Resume and does NOT start it: tell the person what should be on " +
+			"the TV, and when they confirm, ps5_press cross plays it. Takes about a minute. Netflix must not be " +
+			"running: a running Netflix opens where it was, not on the profile list, and the sequence would go wrong. " +
+			"The tool refuses when the console reports Netflix running; when unsure, ask, or close it first (the " +
+			"result of the refusal says how). `profile` is the profile's place in the list from the top (1 = first), " +
+			"`profiles` how many the list has (default 5, the most Netflix allows), so the route is exact. Title: " +
+			"Latin letters, digits and spaces; a few distinctive words are enough.",
+		InputSchema: object(map[string]any{
+			"ps5":      ps5Prop,
+			"title":    map[string]any{"type": "string", "minLength": 1, "maxLength": maxSearch, "description": "The film or series, e.g. Stranger Things."},
+			"profile":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxProfiles, "description": "The profile's place in the list, from the top. Default 1."},
+			"profiles": map[string]any{"type": "integer", "minimum": 1, "maximum": maxProfiles, "description": "How many profiles the list shows. Default 5."},
+		}, "title"),
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, 3*time.Minute), "Фильм в Netflix", "Вслепую откроет Netflix, профиль и страницу фильма; запуск — после подтверждения.",
+		map[string]string{"ps5": "Приставка", "title": "Название", "profile": "Профиль (номер сверху)", "profiles": "Профилей в списке"}),
+		h.netflix)
 	mcp.AddTool(s, ru(&mcp.Tool{
 		Name:        "ps5_apps",
 		Title:       "List games and apps",
@@ -149,7 +197,7 @@ func New(env Env, version string) *mcp.Server {
 		Name:  "ps5_screenshot",
 		Title: "Take a screenshot",
 		Description: "Takes a picture of what the console shows now, as a JPEG. Streaming apps such as Netflix show no " +
-			"picture: Sony hides them from Remote Play.",
+			"picture: Sony hides them from Remote Play. " + tvHint,
 		InputSchema: object(map[string]any{"ps5": ps5Prop}),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, time.Minute), "Скриншот", "Картинка с экрана приставки. Стриминговые приложения (Netflix и др.) картинки не дают.",
@@ -208,24 +256,22 @@ func New(env Env, version string) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true},
 	}, 3*time.Minute)), "Привязать аккаунт PSN",
 		"Даёт список игр и ID аккаунта. Токен npsso вы введёте здесь же.", nil), h.psnLink)
-	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
-		Name:  "ps5_macro_set",
-		Title: "Set the launch macro",
-		Description: "Sets the button path ps5_launch follows: `search_path` goes from the home screen to the search " +
-			"field and opens it, `result_path` goes from the submitted search to the game and starts it. Steps are " +
-			"button names or {button, hold_ms, wait_ms}. Timings are in milliseconds; a field left out takes its " +
-			"default. Call without `macro` (or with {}) to restore the default macro.",
-		InputSchema: object(map[string]any{"macro": macroSchema()}),
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true},
-	}), "Путь запуска игр", "Какие кнопки нажимать, чтобы найти и запустить игру. Пустое значение вернёт стандартный путь.",
-		map[string]string{"macro": "Путь запуска (JSON)"}), h.macroSet)
 	return s
 }
 
 const (
 	maxPressSteps = 50
 	maxRepeat     = 20
-	maxText       = 200
+	// maxSearch bounds a text typed with the D-pad: about four presses a letter.
+	maxSearch = 40
+	// maxProfiles is the most profiles a Netflix account has.
+	maxProfiles = 5
+)
+
+// The tabs of ps5_search.
+const (
+	tabGames = "games"
+	tabApps  = "apps"
 )
 
 // ps5Label is the Russian label of the ps5 argument.
@@ -271,41 +317,6 @@ func buttonNames() string {
 	return strings.Join(names, ", ")
 }
 
-func macroSchema() map[string]any {
-	step := map[string]any{"anyOf": []any{
-		map[string]any{"type": "string"},
-		map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"button":  map[string]any{"type": "string"},
-				"hold_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": store.MaxHoldMS},
-				"wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": store.MaxStepWait},
-			},
-			"required": []string{"button"}, "additionalProperties": false,
-		},
-	}}
-	path := func(what string) map[string]any {
-		return map[string]any{"type": "array", "minItems": 1, "maxItems": store.MaxSteps, "items": step, "description": what}
-	}
-	ms := func(what string) map[string]any {
-		return map[string]any{"type": "integer", "minimum": 0, "description": what + " In milliseconds."}
-	}
-	return map[string]any{
-		"type":        "object",
-		"description": "The launch macro; a field left out takes its default.",
-		"properties": map[string]any{
-			"search_path":         path("Buttons from the home screen that open the search field."),
-			"result_path":         path("Buttons from the submitted search to the game, ending with the press that starts it."),
-			"home_wait_ms":        ms("Pause after going home."),
-			"keyboard_timeout_ms": ms("How long to wait for the keyboard to open."),
-			"results_wait_ms":     ms("Pause after the search is submitted."),
-			"verify_timeout_ms":   ms("How long to wait for the game to run."),
-			"poll_interval_ms":    ms("Pause between checks of what is running."),
-		},
-		"additionalProperties": false,
-	}
-}
-
 type (
 	noArgs    struct{}
 	targetArg struct {
@@ -321,21 +332,25 @@ type (
 		Name string `json:"name"`
 	}
 	pressArgs struct {
-		PS5     string       `json:"ps5,omitempty"`
-		Buttons []store.Step `json:"buttons"`
-		Repeat  int          `json:"repeat,omitempty"`
+		PS5        string       `json:"ps5,omitempty"`
+		Buttons    []store.Step `json:"buttons"`
+		Repeat     int          `json:"repeat,omitempty"`
+		Screenshot bool         `json:"screenshot,omitempty"`
 	}
-	typeArgs struct {
-		PS5    string `json:"ps5,omitempty"`
-		Text   string `json:"text"`
-		Submit bool   `json:"submit,omitempty"`
-	}
-	launchArgs struct {
+	searchArgs struct {
 		PS5  string `json:"ps5,omitempty"`
-		Name string `json:"name"`
+		Text string `json:"text"`
+		Tab  string `json:"tab,omitempty"`
 	}
-	macroArgs struct {
-		Macro *store.Macro `json:"macro,omitempty"`
+	youtubeArgs struct {
+		PS5   string `json:"ps5,omitempty"`
+		Query string `json:"query"`
+	}
+	netflixArgs struct {
+		PS5      string `json:"ps5,omitempty"`
+		Title    string `json:"title"`
+		Profile  int    `json:"profile,omitempty"`
+		Profiles int    `json:"profiles,omitempty"`
 	}
 )
 
@@ -409,18 +424,21 @@ func fail(format string, a ...any) result {
 }
 
 // explain turns an error of a Console call into a result that says what to do.
-func explain(c store.Console, err error) result {
+func explain(c store.Console, err error) result { return fail("%s", explainText(c, err)) }
+
+// explainText is the sentence of explain.
+func explainText(c store.Console, err error) string {
 	var ue *ps5.UserError
 	switch {
 	case errors.As(err, &ue):
-		return fail("%s", ue.Msg)
+		return ue.Msg
 	case errors.Is(err, context.DeadlineExceeded):
-		return fail("%s did not answer in time. Check that it is on and on the home network, then try again.", c.Name)
+		return c.Name + " did not answer in time. Check that it is on and on the home network, then try again."
 	case errors.Is(err, context.Canceled):
-		return fail("The call was cancelled before %s answered.", c.Name)
+		return "The call was cancelled before " + c.Name + " answered."
 	}
 	slog.Error("console call failed", "console", c.ID, "err", err)
-	return fail("%s did not do it: %v.", c.Name, err)
+	return fmt.Sprintf("%s did not do it: %v.", c.Name, err)
 }
 
 // pick finds the console a call is about. ref is an id or a name; it may be empty when only one console is set up.
@@ -518,3 +536,13 @@ func toSteps(steps []store.Step) []Step {
 	}
 	return out
 }
+
+// tvHint tells the assistant where to look when the console's picture is black over Remote Play. It is a hint only:
+// this plugin does not depend on the TV plugin.
+const (
+	tvHint = "When the picture is black over Remote Play (YouTube, Netflix and other streaming apps), look at the " +
+		"TV instead if a TV tool is available: tv_screenshot of the TV the PS5 is connected to shows the HDMI " +
+		"picture, Netflix included, so blind steps can be checked and driven by it; else say what was pressed and " +
+		"let the person confirm on the TV."
+	tvHintShort = "if a tv_screenshot tool of the TV the PS5 is connected to is available, it shows the picture"
+)

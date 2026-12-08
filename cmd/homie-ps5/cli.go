@@ -24,12 +24,15 @@ type options struct {
 	accountID string
 	name      string
 	repeat    int
-	submit    bool
+	shot      bool
+	tab       string
+	profile   int
+	profiles  int
 	output    string
 	verbose   bool
 }
 
-// parseFlags reads the flags of a command, wherever they stand among its arguments (type "Astro Bot" --submit), and
+// parseFlags reads the flags of a command, wherever they stand among its arguments (search "Astro Bot" --tab apps), and
 // returns the arguments that are not flags.
 func parseFlags(cmd string, args []string) (options, []string, error) {
 	var o options
@@ -41,7 +44,10 @@ func parseFlags(cmd string, args []string) (options, []string, error) {
 	fs.StringVar(&o.accountID, "account-id", "", "")
 	fs.StringVar(&o.name, "name", "", "")
 	fs.IntVar(&o.repeat, "repeat", 0, "")
-	fs.BoolVar(&o.submit, "submit", false, "")
+	fs.BoolVar(&o.shot, "screenshot", false, "")
+	fs.StringVar(&o.tab, "tab", "", "")
+	fs.IntVar(&o.profile, "profile", 0, "")
+	fs.IntVar(&o.profiles, "profiles", 0, "")
 	fs.StringVar(&o.output, "o", "screenshot.jpg", "")
 	fs.BoolVar(&o.verbose, "v", false, "")
 	var rest []string
@@ -96,20 +102,33 @@ func toolOf(cmd string, o options, rest []string) (tool string, args map[string]
 		if o.repeat > 0 {
 			args["repeat"] = o.repeat
 		}
+		if o.shot {
+			args["screenshot"] = true
+		}
 		return "ps5_press", args, nil
-	case "type":
+	case "search", "youtube", "netflix":
 		if err := need(1, "the text"); err != nil {
 			return "", nil, err
 		}
-		args["text"] = strings.Join(rest, " ")
-		args["submit"] = o.submit
-		return "ps5_type", args, nil
-	case "launch":
-		if err := need(1, "the name of a game or app"); err != nil {
-			return "", nil, err
+		text := strings.Join(rest, " ")
+		switch cmd {
+		case "search":
+			args["text"] = text
+			if o.tab != "" {
+				args["tab"] = o.tab
+			}
+		case "youtube":
+			args["query"] = text
+		default:
+			args["title"] = text
+			if o.profile > 0 {
+				args["profile"] = o.profile
+			}
+			if o.profiles > 0 {
+				args["profiles"] = o.profiles
+			}
 		}
-		args["name"] = strings.Join(rest, " ")
-		return "ps5_launch", args, nil
+		return "ps5_" + cmd, args, nil
 	}
 	return "", nil, fmt.Errorf("unknown command %q\n%s", cmd, usage)
 }

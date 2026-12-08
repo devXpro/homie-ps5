@@ -207,28 +207,11 @@ func (h *handlers) press(ctx context.Context, _ *mcp.CallToolRequest, in pressAr
 	if repeat > 1 {
 		text = fmt.Sprintf("Pressed %s, %d times, on %s.", strings.Join(names, ", "), repeat, c.Name)
 	}
-	return done(text, map[string]any{"ps5": c.ID, "presses": len(steps)})
-}
-
-func (h *handlers) typeText(ctx context.Context, _ *mcp.CallToolRequest, in typeArgs) (result, any, error) {
-	if strings.TrimSpace(in.Text) == "" {
-		return failed("The text is empty.")
+	data := map[string]any{"ps5": c.ID, "presses": len(steps)}
+	if !in.Screenshot {
+		return done(text, data)
 	}
-	if len([]rune(in.Text)) > maxText {
-		return failed("The text is longer than %d characters.", maxText)
-	}
-	c, r := h.pick(in.PS5)
-	if r != nil {
-		return r, nil, nil
-	}
-	if err := h.env.Console.Type(ctx, c.Addr, c.Credentials, in.Text, in.Submit); err != nil {
-		return explain(c, err), nil, nil
-	}
-	text := "Typed the text on " + c.Name + "."
-	if in.Submit {
-		text = "Typed the text and pressed Enter on " + c.Name + "."
-	}
-	return done(text, map[string]any{"ps5": c.ID, "submitted": in.Submit})
+	return h.withScreenshot(ctx, c, text, data)
 }
 
 func (h *handlers) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
@@ -241,14 +224,34 @@ func (h *handlers) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in ta
 		return explain(c, err), nil, nil
 	}
 	if len(img) == 0 {
-		return failed("%s sent no picture. Streaming apps such as Netflix show none over Remote Play; try the home screen.", c.Name)
+		return failed("%s sent no picture. Streaming apps such as Netflix show none over Remote Play: look with "+
+			"tv_screenshot (the TV the PS5 is connected to) if that tool is there, or try the home screen.", c.Name)
 	}
 	text := fmt.Sprintf("Screenshot of %s, %d KB.", c.Name, (len(img)+1023)/1024)
-	res := &mcp.CallToolResult{Content: []mcp.Content{
+	return withImage(text, map[string]any{"ps5": c.ID, "bytes": len(img)}, img)
+}
+
+// withScreenshot ends a tool that did its presses with a screenshot of the screen. The presses are done either way,
+// so a screenshot that fails is said in the text and is no error.
+func (h *handlers) withScreenshot(ctx context.Context, c store.Console, text string, data map[string]any) (result, any, error) {
+	img, err := h.env.Console.Screenshot(ctx, c.Addr, c.Credentials)
+	switch {
+	case err != nil:
+		return done(text+" No screenshot: "+explainText(c, err), data)
+	case len(img) == 0:
+		return done(text+" No screenshot: the console sent no picture.", data)
+	}
+	data["bytes"] = len(img)
+	return withImage(text, data, img)
+}
+
+// withImage is a successful result with a JPEG and its text.
+func withImage(text string, data map[string]any, img []byte) (result, any, error) {
+	data["message"] = text
+	return &mcp.CallToolResult{Content: []mcp.Content{
 		&mcp.ImageContent{Data: img, MIMEType: "image/jpeg"},
 		&mcp.TextContent{Text: text},
-	}}
-	return res, map[string]any{"message": text, "ps5": c.ID, "bytes": len(img)}, nil
+	}}, data, nil
 }
 
 // maxGamesListed bounds the games ps5_apps puts in its answer.

@@ -44,8 +44,9 @@ func TestToolList(t *testing.T) {
 		"ps5_standby":    {},
 		"ps5_home":       {timeout: 90},
 		"ps5_press":      {timeout: 60, destructive: true},
-		"ps5_type":       {},
-		"ps5_launch":     {timeout: 120},
+		"ps5_search":     {timeout: 120},
+		"ps5_youtube":    {timeout: 120},
+		"ps5_netflix":    {timeout: 180},
 		"ps5_apps":       {readOnly: true},
 		"ps5_screenshot": {timeout: 60, readOnly: true},
 		"ps5_discover":   {admin: true, timeout: 30, readOnly: true},
@@ -53,7 +54,6 @@ func TestToolList(t *testing.T) {
 		"ps5_rename":     {admin: true},
 		"ps5_remove":     {admin: true, destructive: true},
 		"ps5_psn_link":   {admin: true, timeout: 180},
-		"ps5_macro_set":  {admin: true},
 	}
 	var assistant, admin int
 	for _, tool := range res.Tools {
@@ -94,8 +94,8 @@ func TestToolList(t *testing.T) {
 	if len(wants) != 0 {
 		t.Errorf("missing tools: %v", wants)
 	}
-	if assistant != 10 || admin != 6 {
-		t.Errorf("%d assistant and %d admin tools, want 10 and 6", assistant, admin)
+	if assistant != 11 || admin != 5 {
+		t.Errorf("%d assistant and %d admin tools, want 11 and 5", assistant, admin)
 	}
 }
 
@@ -134,7 +134,7 @@ func cyrillic(s string) bool {
 }
 
 // TestFullRound walks the whole life of a console: register with the PIN the admin types, list, wake from rest mode,
-// launch a game through the macro, take a screenshot, and rest mode again.
+// search for a game, take a screenshot, and rest mode again.
 func TestFullRound(t *testing.T) {
 	f := newFixture(t)
 	c := f.console
@@ -177,27 +177,10 @@ func TestFullRound(t *testing.T) {
 		t.Errorf("second wake = %q", r.text)
 	}
 
-	// Launch: the result path starts the game.
-	c.afterPress = func(c *fakeConsole, steps []Step) {
-		if steps[len(steps)-1].Button == ps5.ButtonCross && len(steps) == 1 { // the default result path
-			c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppTitleID, h.RunningAppName = "PPSA01234_00", "ASTRO BOT" })
-		}
-	}
-	before := len(c.log())
-	r = f.call(t, "ps5_launch", map[string]any{"name": "astro bot"})
-	if r.isError || r.text != "Launched ASTRO BOT on Living room PS5." {
-		t.Fatalf("launch = %v %q", r.isError, r.text)
-	}
-	got := slices.DeleteFunc(c.log()[before:], func(s string) bool { return strings.HasPrefix(s, "status ") })
-	want := []string{
-		"home", "press triangle(wait 500ms),cross", "wait-keyboard", "type astro bot +submit", "press cross",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("launch calls\n%v\nwant\n%v", got, want)
-	}
-	app, _ := f.store.Get("ps5")
-	if len(app.Apps) != 1 || app.Apps[0].Name != "ASTRO BOT" || app.Apps[0].TitleID != "PPSA01234_00" || app.Apps[0].LastLaunched.IsZero() {
-		t.Errorf("remembered apps %+v", app.Apps)
+	// Search: the calibrated path, the keyboard by D-pad, a screenshot of the results.
+	r = f.call(t, "ps5_search", map[string]any{"text": "Astro Bot"})
+	if r.isError || !strings.Contains(r.text, `Typed "Astro Bot" in the games`) || string(r.image) != string(c.shot) {
+		t.Fatalf("search = %v %q", r.isError, r.text)
 	}
 
 	r = f.call(t, "ps5_screenshot", nil)
@@ -210,152 +193,6 @@ func TestFullRound(t *testing.T) {
 	}
 	if r = f.call(t, "ps5_status", nil); r.text != "Living room PS5 is in rest mode." {
 		t.Errorf("status after standby = %q", r.text)
-	}
-}
-
-func TestLaunchFailures(t *testing.T) {
-	startsGame := func(app string) func(*fakeConsole, []Step) {
-		return func(c *fakeConsole, steps []Step) {
-			if len(steps) == 1 {
-				c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = app })
-			}
-		}
-	}
-	t.Run("another app is running", func(t *testing.T) {
-		f := newFixture(t, living)
-		f.console.afterPress = startsGame("Netflix")
-		r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"})
-		if !r.isError || !strings.Contains(r.text, "is running Netflix, not \"Astro Bot\"") || !strings.Contains(r.text, "ps5_macro_set") {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-		if got, _ := f.store.Get("ps5"); len(got.Apps) != 1 || got.Apps[0].Name != "Netflix" || !got.Apps[0].LastLaunched.IsZero() {
-			t.Errorf("a mismatch must remember what runs, not a launch: %+v", got.Apps)
-		}
-	})
-	t.Run("nothing is running", func(t *testing.T) {
-		f := newFixture(t, living)
-		r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"})
-		if !r.isError || !strings.Contains(r.text, "does not report any app running") {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-	})
-	t.Run("the keyboard does not open", func(t *testing.T) {
-		f := newFixture(t, living)
-		f.console.noKeyboard = true
-		r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"})
-		if !r.isError || !strings.Contains(r.text, "keyboard did not open") {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-		for _, call := range f.console.log() {
-			if strings.HasPrefix(call, "type ") {
-				t.Errorf("typed without a keyboard: %v", f.console.log())
-			}
-		}
-	})
-	t.Run("already running", func(t *testing.T) {
-		f := newFixture(t, living)
-		f.console.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = "Astro Bot™" })
-		r := f.call(t, "ps5_launch", map[string]any{"name": "astro bot"})
-		if r.isError || r.text != "Astro Bot™ is already running on Living room PS5." {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-		if calls := f.console.log(); slices.Contains(calls, "home") {
-			t.Errorf("went home for a game that runs: %v", calls)
-		}
-	})
-	t.Run("wakes a console in rest mode first", func(t *testing.T) {
-		f := newFixture(t, living)
-		f.console.setHost("192.0.2.10", func(h *ps5.Host) { h.State = ps5.StateStandby })
-		f.console.afterPress = startsGame("Astro Bot")
-		if r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"}); r.isError {
-			t.Fatalf("launch = %q", r.text)
-		}
-		calls := f.console.log()
-		if i, j := slices.Index(calls, "wake"), slices.Index(calls, "home"); i < 0 || j < i {
-			t.Errorf("calls %v: wake must come before home", calls)
-		}
-	})
-	t.Run("a step fails", func(t *testing.T) {
-		f := newFixture(t, living)
-		f.console.errs["home"] = &ps5.UserError{Msg: "Someone else is streaming from the console."}
-		if r := f.call(t, "ps5_launch", map[string]any{"name": "X"}); !r.isError || r.text != "Someone else is streaming from the console." {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-	})
-	t.Run("the name is missing", func(t *testing.T) {
-		f := newFixture(t, living)
-		if r := f.call(t, "ps5_launch", map[string]any{"name": "  "}); !r.isError {
-			t.Errorf("launch with a blank name = %q", r.text)
-		}
-	})
-	t.Run("a custom macro", func(t *testing.T) {
-		f := newFixture(t, living)
-		if _, err := f.store.SetMacro(store.Macro{
-			SearchPath: []store.Step{{Button: "triangle", HoldMS: 200}}, ResultPath: []store.Step{{Button: "down"}, {Button: "cross", WaitMS: 50}},
-			HomeWaitMS: 1, KeyboardTimeoutMS: 100, ResultsWaitMS: 1, VerifyTimeoutMS: 200, PollIntervalMS: 10,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		f.console.afterPress = func(c *fakeConsole, steps []Step) {
-			if steps[0].Button == ps5.ButtonCross {
-				c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = "Astro Bot" })
-			}
-		}
-		if r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"}); r.isError {
-			t.Fatalf("launch = %q", r.text)
-		}
-		var presses []string
-		for _, c := range f.console.log() {
-			if strings.HasPrefix(c, "press ") {
-				presses = append(presses, c)
-			}
-		}
-		// The result path goes one press at a time.
-		if want := []string{"press triangle(hold 200ms)", "press down", "press cross(wait 50ms)"}; !slices.Equal(presses, want) {
-			t.Errorf("presses %v, want %v", presses, want)
-		}
-	})
-	t.Run("the Store opens", func(t *testing.T) {
-		f := newFixture(t, living)
-		if _, err := f.store.SetMacro(store.Macro{
-			SearchPath: []store.Step{{Button: "triangle"}, {Button: "cross"}}, ResultPath: []store.Step{{Button: "cross"}, {Button: "cross"}},
-			HomeWaitMS: 1, KeyboardTimeoutMS: 100, ResultsWaitMS: 1, VerifyTimeoutMS: 200, PollIntervalMS: 10,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		f.console.afterPress = func(c *fakeConsole, steps []Step) {
-			if len(steps) == 1 { // a press of the result path: the first result was a Store item
-				c.setHost("192.0.2.10", func(h *ps5.Host) { h.RunningAppName = "PlayStation™Store" })
-			}
-		}
-		r := f.call(t, "ps5_launch", map[string]any{"name": "Astro Bot"})
-		if !r.isError || !strings.Contains(r.text, "after 1 of the 2 presses") || !strings.Contains(r.text, "PlayStation Store") {
-			t.Errorf("launch = %v %q", r.isError, r.text)
-		}
-		if n := slices.Index(f.console.log(), "press cross"); n < 0 || slices.Contains(f.console.log()[n+1:], "press cross") {
-			t.Errorf("calls %v: the second cross went out on the Store", f.console.log())
-		}
-	})
-}
-
-func TestSameTitle(t *testing.T) {
-	for _, tt := range []struct {
-		a, b string
-		want bool
-	}{
-		{"Astro Bot", "ASTRO BOT™", true},
-		{"Spider-Man", "Marvel's Spider Man 2", true},
-		{"astro", "Astro Bot", true},
-		{"Netflix", "Astro Bot", false},
-		{"", "Astro Bot", false},
-		{"™", "Astro Bot", false},
-		{"GT", "GT7", false}, // too short to be found inside another title
-		{"GT", "gt™", true},
-		{"GT7", "Gran Turismo GT7", true},
-	} {
-		if got := sameTitle(tt.a, tt.b); got != tt.want {
-			t.Errorf("sameTitle(%q, %q) = %v", tt.a, tt.b, got)
-		}
 	}
 }
 
@@ -409,30 +246,6 @@ func TestPress(t *testing.T) {
 	}
 	if r := f.call(t, "ps5_press", map[string]any{"buttons": []any{"jump"}}); !strings.Contains(r.text, "cross") {
 		t.Errorf("an unknown button must list the real ones: %q", r.text)
-	}
-}
-
-func TestType(t *testing.T) {
-	f := newFixture(t, living)
-	r := f.call(t, "ps5_type", map[string]any{"text": "Astro Bot", "submit": true})
-	if !r.isError || r.text != "No on-screen keyboard is open on the console. Open a text field first." {
-		t.Errorf("type without a keyboard = %v %q", r.isError, r.text)
-	}
-	f.console.keyboard = true
-	r = f.call(t, "ps5_type", map[string]any{"text": " Astro Bot", "submit": true})
-	if r.isError || r.text != "Typed the text and pressed Enter on Living room PS5." {
-		t.Errorf("type = %v %q", r.isError, r.text)
-	}
-	if got := f.console.log(); got[len(got)-1] != "type  Astro Bot +submit" {
-		t.Errorf("the text must reach the console untouched: %v", got)
-	}
-	if r = f.call(t, "ps5_type", map[string]any{"text": "hi"}); r.text != "Typed the text on Living room PS5." {
-		t.Errorf("type = %q", r.text)
-	}
-	for _, text := range []string{"", "  ", strings.Repeat("x", maxText+1)} {
-		if r := f.call(t, "ps5_type", map[string]any{"text": text}); !r.isError {
-			t.Errorf("type %q: no error", text)
-		}
 	}
 }
 
@@ -852,43 +665,4 @@ func TestPSNLink(t *testing.T) {
 			t.Error("asked for a token that nothing can use")
 		}
 	})
-}
-
-func TestMacroSet(t *testing.T) {
-	f := newFixture(t)
-	r := f.call(t, "ps5_macro_set", map[string]any{"macro": map[string]any{
-		"search_path":  []any{"up", map[string]any{"button": "Share", "wait_ms": 700}},
-		"result_path":  []any{"down", "cross"},
-		"home_wait_ms": 1234,
-	}})
-	if r.isError || r.text != "Saved the launch macro. Search path: up, create. Result path: down, cross." {
-		t.Fatalf("macro_set = %v %q", r.isError, r.text)
-	}
-	m, _ := f.store.Macro()
-	if m.HomeWaitMS != 1234 || m.SearchPath[1] != (store.Step{Button: ps5.ButtonCreate, WaitMS: 700}) || m.VerifyTimeoutMS != store.DefaultMacro().VerifyTimeoutMS {
-		t.Errorf("stored macro %+v", m)
-	}
-
-	for name, macro := range map[string]map[string]any{
-		"unknown button": {"search_path": []any{"jump"}},
-		"empty path":     {"result_path": []any{}},
-		"typo":           {"serach_path": []any{"up"}},
-		"slow":           {"keyboard_timeout_ms": 10_000_000},
-		"fast poll":      {"poll_interval_ms": 1},
-	} {
-		if r := f.call(t, "ps5_macro_set", map[string]any{"macro": macro}); !r.isError {
-			t.Errorf("%s: no error, got %q", name, r.text)
-		}
-	}
-	if again, _ := f.store.Macro(); again.HomeWaitMS != 1234 {
-		t.Error("a rejected macro changed the stored one")
-	}
-
-	r = f.call(t, "ps5_macro_set", nil)
-	if r.isError || !strings.HasPrefix(r.text, "Restored the default launch macro.") {
-		t.Errorf("reset = %v %q", r.isError, r.text)
-	}
-	if m, _ := f.store.Macro(); m.HomeWaitMS != store.DefaultMacro().HomeWaitMS {
-		t.Errorf("macro after reset %+v", m)
-	}
 }

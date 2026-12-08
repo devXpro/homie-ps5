@@ -1,4 +1,4 @@
-// Package store keeps the registered consoles, the apps seen on them, the launch macro and the PSN link in ps5.json
+// Package store keeps the registered consoles, the apps seen on them and the PSN link in ps5.json
 // inside the plugin data dir.
 package store
 
@@ -58,9 +58,10 @@ var ErrNotFound = errors.New("no such console")
 // ErrExists means the id is already taken.
 var ErrExists = errors.New("a console with this id already exists")
 
+// file is ps5.json. Fields of older versions (the launch macro of v0.1, "macro") are ignored when read and dropped on
+// the next write.
 type file struct {
 	Consoles []Console `json:"consoles"`
-	Macro    *Macro    `json:"macro,omitempty"`
 	PSN      *PSN      `json:"psn,omitempty"`
 }
 
@@ -179,41 +180,6 @@ func sameApp(a, b App) bool {
 		return a.TitleID == b.TitleID
 	}
 	return strings.EqualFold(a.Name, b.Name)
-}
-
-// Macro returns the launch macro: the stored one, or the default; fields left at zero take their default.
-func (s *Store) Macro() (Macro, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, err := s.load()
-	if err != nil {
-		return Macro{}, err
-	}
-	if f.Macro == nil {
-		return DefaultMacro(), nil
-	}
-	return f.Macro.WithDefaults(), nil
-}
-
-// SetMacro stores m after filling its zero fields with the defaults and validating it. It returns the stored macro.
-func (s *Store) SetMacro(m Macro) (Macro, error) {
-	m = m.WithDefaults()
-	if err := m.Validate(); err != nil {
-		return Macro{}, err
-	}
-	err := s.modify(func(f *file) error {
-		f.Macro = &m
-		return nil
-	})
-	return m, err
-}
-
-// ResetMacro forgets the stored macro, so the default applies again.
-func (s *Store) ResetMacro() error {
-	return s.modify(func(f *file) error {
-		f.Macro = nil
-		return nil
-	})
 }
 
 // PSN returns the PSN link; ok is false when none is stored.

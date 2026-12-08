@@ -2,13 +2,14 @@
 // package regist for registration, and one Remote Play session (package session) per console for whatever presses,
 // types or looks. Screenshots come from the session's video stream through package video.
 //
-// The first command that needs a session opens one, and the next commands reuse it, so a launch (home, search path,
-// keyboard, result path) runs on one session. A session is closed after Config.IdleTimeout without commands, when
+// The first command that needs a session opens one, and the next commands reuse it, so a search (home, the path to
+// the search, the keyboard by D-pad, a screenshot) runs on one session. A session is closed after Config.IdleTimeout without commands, when
 // the registration it was opened with changes, and by Close. Commands to one console run one at a time; a session
 // that ended (the console went to rest mode, another device took over) is opened again by the next command.
 //
-// Home and Press wake a console in rest mode first. Type, WaitKeyboard and Screenshot do not: a sleeping console has
-// no keyboard and no picture, and a screenshot is a read-only tool. Standby uses the running session when there is
+// Home and Press wake a console in rest mode first. Screenshot does not: a sleeping console has no picture, and a
+// screenshot is a read-only tool. The on-screen keyboard messages of Remote Play are never sent: a PS5 ends the
+// session after them, so text is typed with the D-pad (package osk). Standby uses the running session when there is
 // one, and otherwise the ctrl channel alone (session.Standby).
 package console
 
@@ -46,8 +47,6 @@ var (
 	// busyRetry is the pause before one more attempt when the console says Remote Play is busy: a PS5 says so for
 	// about ten seconds after any session ends (measured 9.2 to 10.9 s by others).
 	busyRetry = 11 * time.Second
-	// keyboardGrace is how long Type gives the console to report a keyboard that is open.
-	keyboardGrace = time.Second
 	// captureTimeout bounds the wait for a picture once the session runs; ffmpeg has a budget of its own (package
 	// video).
 	captureTimeout = 20 * time.Second
@@ -55,13 +54,9 @@ var (
 	closeGrace = 500 * time.Millisecond
 )
 
-// Sentences for a console in rest mode, for the commands that do not wake it.
-const (
-	asleepKeyboard = "The PS5 at %s is in rest mode, so no on-screen keyboard is open: wake it and open a text " +
-		"field first."
-	asleepScreen = "The PS5 at %s is in rest mode, so its screen shows nothing: wake it first, then take the " +
-		"screenshot."
-)
+// asleepScreen is the sentence for a screenshot of a console in rest mode.
+const asleepScreen = "The PS5 at %s is in rest mode, so its screen shows nothing: wake it first, then take the " +
+	"screenshot."
 
 var errClosed = errors.New("console: closed")
 
@@ -82,10 +77,6 @@ type liveSession interface {
 	Press(ctx context.Context, steps []session.Step) error
 	Home(ctx context.Context) error
 	Standby(ctx context.Context) error
-	KeyboardOpen() bool
-	WaitKeyboard(ctx context.Context) error
-	SetText(ctx context.Context, text string) error
-	Submit(ctx context.Context) error
 	CantDisplay() bool
 	Video() video.Source
 	Close() error
@@ -465,40 +456,9 @@ func (c *Console) Home(ctx context.Context, addr string, creds ps5.Credentials) 
 func (c *Console) Press(ctx context.Context, addr string, creds ps5.Credentials, steps []tools.Step) error {
 	ss := make([]session.Step, len(steps))
 	for i, st := range steps {
-		ss[i] = session.Step{Button: st.Button, Hold: st.Hold, Wait: st.Wait}
+		ss[i] = session.Step{Button: st.Button, Hold: st.Hold, Wait: st.Wait, Retry: st.Retry}
 	}
 	return c.do(ctx, "press", addr, creds, "", func(sess liveSession) error { return sess.Press(ctx, ss) })
-}
-
-// Type replaces the text of the open on-screen keyboard and, with submit, accepts it. Without an open keyboard it
-// fails with a *ps5.UserError.
-func (c *Console) Type(ctx context.Context, addr string, creds ps5.Credentials, text string, submit bool) error {
-	return c.do(ctx, "type", addr, creds, asleepKeyboard, func(sess liveSession) error {
-		if !sess.KeyboardOpen() {
-			// The keyboard messages go out on a session's first WaitKeyboard; give a console that has a keyboard
-			// open a moment to say so.
-			gctx, cancel := context.WithTimeout(ctx, keyboardGrace)
-			err := sess.WaitKeyboard(gctx)
-			cancel()
-			if err != nil && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-		}
-		if err := sess.SetText(ctx, text); err != nil {
-			return err
-		}
-		if submit {
-			return sess.Submit(ctx)
-		}
-		return nil
-	})
-}
-
-// WaitKeyboard waits until the console opens its on-screen keyboard, or ctx ends.
-func (c *Console) WaitKeyboard(ctx context.Context, addr string, creds ps5.Credentials) error {
-	return c.do(ctx, "wait for the keyboard", addr, creds, asleepKeyboard, func(sess liveSession) error {
-		return sess.WaitKeyboard(ctx)
-	})
 }
 
 // Screenshot returns a JPEG of what the console shows.

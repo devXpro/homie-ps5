@@ -33,9 +33,6 @@ type fakeConsole struct {
 	// Registration: the PIN it wants, and what it returns.
 	wantPIN string
 	creds   ps5.Credentials
-	// The keyboard opens on WaitKeyboard; with noKeyboard WaitKeyboard waits until its context ends.
-	keyboard   bool
-	noKeyboard bool
 	// wakeHangs makes Wake wait until its context ends; the console is never on.
 	wakeHangs bool
 	// afterPress runs after every Press, with the steps; it lets a test play "the game starts".
@@ -128,36 +125,6 @@ func (f *fakeConsole) Press(_ context.Context, _ string, _ ps5.Credentials, step
 	return nil
 }
 
-func (f *fakeConsole) Type(_ context.Context, _ string, _ ps5.Credentials, text string, submit bool) error {
-	call := "type " + text
-	if submit {
-		call += " +submit"
-	}
-	if err := f.record(call); err != nil {
-		return err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.keyboard {
-		return &ps5.UserError{Msg: "No on-screen keyboard is open on the console. Open a text field first."}
-	}
-	return nil
-}
-
-func (f *fakeConsole) WaitKeyboard(ctx context.Context, _ string, _ ps5.Credentials) error {
-	if err := f.record("wait-keyboard"); err != nil {
-		return err
-	}
-	if f.noKeyboard {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	f.mu.Lock()
-	f.keyboard = true
-	f.mu.Unlock()
-	return nil
-}
-
 func (f *fakeConsole) Screenshot(context.Context, string, ps5.Credentials) ([]byte, error) {
 	if err := f.record("screenshot"); err != nil {
 		return nil, err
@@ -174,6 +141,9 @@ func stepsText(steps []Step) string {
 		}
 		if s.Wait > 0 {
 			parts[i] += fmt.Sprintf("(wait %v)", s.Wait)
+		}
+		if s.Retry {
+			parts[i] += "!"
 		}
 	}
 	return strings.Join(parts, ",")
@@ -268,12 +238,6 @@ func newFixture(t *testing.T, consoles ...store.Console) *fixture {
 		}
 		f.console.hosts[c.Addr] = ps5.Host{Addr: c.Addr, HostID: c.HostID, Name: c.Name, Type: "PS5", State: ps5.StateOn}
 	}
-	// Fast timings, so a launch that waits does not slow the tests.
-	if _, err := f.store.SetMacro(store.Macro{
-		HomeWaitMS: 1, KeyboardTimeoutMS: 100, ResultsWaitMS: 1, VerifyTimeoutMS: 200, PollIntervalMS: 10,
-	}); err != nil {
-		t.Fatal(err)
-	}
 	f.session = f.connect(t, Env{Store: f.store, Console: f.console, PSN: f.psn})
 	return f
 }
@@ -350,3 +314,5 @@ func (f *fixture) call(t *testing.T, name string, args map[string]any) reply {
 	}
 	return r
 }
+
+func init() { homeSettle = 0 } // no pause after home in the tests

@@ -333,36 +333,3 @@ func tokenQuestion(problem string) pluginkit.Question {
 		},
 	}
 }
-
-func (h *handlers) macroSet(_ context.Context, _ *mcp.CallToolRequest, in macroArgs) (result, any, error) {
-	var m store.Macro
-	if in.Macro == nil || emptyMacro(*in.Macro) {
-		if err := h.env.Store.ResetMacro(); err != nil {
-			return failed("Could not save the launch macro: %v.", err)
-		}
-		m = store.DefaultMacro()
-		return done("Restored the default launch macro. "+describeMacro(m), map[string]any{"macro": m})
-	}
-	m, err := h.env.Store.SetMacro(*in.Macro)
-	if err != nil {
-		return failed("The launch macro is not valid: %v. Nothing was changed.", err)
-	}
-	return done("Saved the launch macro. "+describeMacro(m), map[string]any{"macro": m})
-}
-
-func emptyMacro(m store.Macro) bool {
-	return len(m.SearchPath) == 0 && len(m.ResultPath) == 0 && m.HomeWaitMS == 0 && m.KeyboardTimeoutMS == 0 &&
-		m.ResultsWaitMS == 0 && m.VerifyTimeoutMS == 0 && m.PollIntervalMS == 0
-}
-
-func describeMacro(m store.Macro) string {
-	return fmt.Sprintf("Search path: %s. Result path: %s.", describeSteps(m.SearchPath), describeSteps(m.ResultPath))
-}
-
-func describeSteps(steps []store.Step) string {
-	names := make([]string, len(steps))
-	for i, s := range steps {
-		names[i] = string(s.Button)
-	}
-	return strings.Join(names, ", ")
-}

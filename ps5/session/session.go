@@ -3,6 +3,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -30,8 +31,9 @@ const (
 	DefaultTimeout = 5 * time.Second
 	// DefaultSessionIDTimeout bounds the wait for the session ID once ctrl is up (SESSION_EXPECT_CTRL_START_MS).
 	DefaultSessionIDTimeout = 10 * time.Second
-	// DefaultWait is the pause after a step of Press when the step sets none.
-	DefaultWait = 300 * time.Millisecond
+	// DefaultWait is the pause after a step of Press that sets none, when the video stream gives no signal to pace
+	// it by (see Pacing): the pace that lost no press on a live console.
+	DefaultWait = 350 * time.Millisecond
 )
 
 const (
@@ -89,6 +91,8 @@ type Options struct {
 	// SessionIDTimeout bounds the wait for the session ID; 0 means DefaultSessionIDTimeout. When it passes, the
 	// session goes on with a made-up session ID, as chiaki-ng does.
 	SessionIDTimeout time.Duration
+	// Pacing tunes how Press paces steps that set no pause; zero fields take DefaultPacing's values.
+	Pacing Pacing
 
 	// dial replaces takion.Dial in tests.
 	dial func(context.Context, takion.Config) (stream, error)
@@ -103,11 +107,22 @@ type stream interface {
 	LastReceived() time.Time
 }
 
+// frameObservable is a stream that reports its video frames; *takion.Stream is one.
+type frameObservable interface {
+	SetFrameObserver(func(takion.FrameStart))
+}
+
 // Step is one press of a sequence.
 type Step struct {
 	Button ps5.Button
 	Hold   time.Duration // 0: takion.DefaultTapHold (100 ms)
-	Wait   time.Duration // the pause after it; 0: DefaultWait
+	// Wait is a fixed pause after the press. 0 paces the press by the video stream (see Pacing): on when the picture
+	// has changed and settled, else after DefaultWait.
+	Wait time.Duration
+	// Retry presses a step with Wait 0 once more when the stream shows that the press did not arrive. Only for presses
+	// whose repeat is harmless if the stream was wrong (moves and keys on a keyboard), never for one that confirms
+	// something.
+	Retry bool
 }
 
 // Session is a running Remote Play session: the ctrl channel and the stream. Its methods are safe for concurrent
@@ -118,6 +133,7 @@ type Session struct {
 	ctrl   *ctrl
 	stream stream
 	takion *takion.Stream // the same stream; nil when a test replaced the dialer
+	pacer  *pacer
 
 	mu              sync.Mutex
 	changed         chan struct{} // closed and replaced on every change below
@@ -232,6 +248,10 @@ func (o *opener) open(ctx context.Context) (*Session, error) {
 		return nil, err
 	}
 	s.stream, s.takion = st, ts
+	s.pacer = &pacer{cfg: o.opts.Pacing.withDefaults(), meter: newFrameMeter(time.Now), log: o.log, now: time.Now}
+	if fo, ok := st.(frameObservable); ok {
+		fo.SetFrameObserver(s.pacer.meter.observe)
+	}
 	go s.watch(silenceTimeout, silenceCheck)
 	o.log.DebugContext(ctx, "session: up", "addr", o.addr)
 	return s, nil
@@ -509,18 +529,21 @@ func (s *Session) Tap(ctx context.Context, b ps5.Button, hold time.Duration) err
 	return nil
 }
 
-// Press taps the steps in order, pausing after each one.
+// Press taps the steps in order. A step with a Wait pauses that long after it; a step without one is paced by the
+// video stream (Pacing), and pressed once more when it set Retry and the stream shows it did not arrive.
 func (s *Session) Press(ctx context.Context, steps []Step) error {
 	for i, st := range steps {
-		s.log.DebugContext(ctx, "session: press", "step", i+1, "button", st.Button, "hold", st.Hold)
-		if err := s.Tap(ctx, st.Button, st.Hold); err != nil {
-			return err
+		s.log.DebugContext(ctx, "session: press", "step", i+1, "button", st.Button, "hold", st.Hold, "wait", st.Wait)
+		if st.Wait > 0 || s.pacer == nil {
+			if err := s.Tap(ctx, st.Button, st.Hold); err != nil {
+				return err
+			}
+			if err := s.pause(ctx, cmp.Or(st.Wait, DefaultWait)); err != nil {
+				return err
+			}
+			continue
 		}
-		wait := st.Wait
-		if wait <= 0 {
-			wait = DefaultWait
-		}
-		if err := s.pause(ctx, wait); err != nil {
+		if err := s.pacer.step(ctx, st, s.Tap, s.pause); err != nil {
 			return err
 		}
 	}

@@ -37,12 +37,6 @@ func (notImplemented) Home(context.Context, string, ps5.Credentials) error { ret
 func (notImplemented) Press(context.Context, string, ps5.Credentials, []tools.Step) error {
 	return errNotImplemented
 }
-func (notImplemented) Type(context.Context, string, ps5.Credentials, string, bool) error {
-	return errNotImplemented
-}
-func (notImplemented) WaitKeyboard(context.Context, string, ps5.Credentials) error {
-	return errNotImplemented
-}
 func (notImplemented) Screenshot(context.Context, string, ps5.Credentials) ([]byte, error) {
 	return nil, errNotImplemented
 }
@@ -94,7 +88,7 @@ func TestRunArgs(t *testing.T) {
 		t.Errorf("help: %q, %v", out, err)
 	}
 	dir := t.TempDir()
-	for _, args := range [][]string{{"nope"}, {"serve", "extra"}, {"press"}, {"type"}, {"launch"}, {"register"}, {"status", "--bogus"}} {
+	for _, args := range [][]string{{"nope"}, {"serve", "extra"}, {"press"}, {"search"}, {"netflix"}, {"type", "x"}, {"launch", "x"}, {"register"}, {"status", "--bogus"}} {
 		if _, _, err := runCLI(t, fakeConsoleOf(), "", append(args, "--data-dir", dir)...); err == nil {
 			t.Errorf("run(%q) returned no error", args)
 		}
@@ -135,6 +129,10 @@ func TestCLIRegisterAndControl(t *testing.T) {
 	}
 
 	shot := filepath.Join(t.TempDir(), "shot.jpg")
+	out, _, err = runCLI(t, con, "", append([]string{"press", "down", "--screenshot", "-o", shot}, common...)...)
+	if err != nil || !strings.Contains(out, "Saved "+shot) || !strings.Contains(out, "Pressed down") {
+		t.Errorf("press --screenshot: %q %v", out, err)
+	}
 	out, _, err = runCLI(t, con, "", append([]string{"screenshot", "-o", shot}, common...)...)
 	if err != nil || !strings.Contains(out, "Saved "+shot+" (4 bytes)") {
 		t.Errorf("screenshot: %q %v", out, err)
@@ -183,8 +181,8 @@ func TestCLIPSNLink(t *testing.T) {
 }
 
 func TestParseFlags(t *testing.T) {
-	o, rest, err := parseFlags("type", []string{"Astro", "--submit", "Bot", "-v", "--ps5", "den"})
-	if err != nil || !o.submit || !o.verbose || o.ps5 != "den" || strings.Join(rest, " ") != "Astro Bot" {
+	o, rest, err := parseFlags("search", []string{"Astro", "--tab", "apps", "Bot", "-v", "--ps5", "den", "--screenshot"})
+	if err != nil || o.tab != "apps" || !o.shot || !o.verbose || o.ps5 != "den" || strings.Join(rest, " ") != "Astro Bot" {
 		t.Errorf("parseFlags = %+v %q %v", o, rest, err)
 	}
 }

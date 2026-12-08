@@ -12,7 +12,12 @@ import (
 type Step struct {
 	Button ps5.Button
 	Hold   time.Duration // 0 = a tap (~100 ms)
-	Wait   time.Duration // pause after it; 0 = a default (~300 ms)
+	// Wait is a fixed pause after the press. 0 paces it by the video stream: on as soon as the picture has changed
+	// and settled, or after a safe default (350 ms) when the stream gives no signal.
+	Wait time.Duration
+	// Retry presses a step with Wait 0 once more when the stream shows that the press did not arrive; only for
+	// presses whose repeat is harmless (moves and keys on a keyboard).
+	Retry bool
 }
 
 // Console is everything the tools need from a PS5 on the LAN. internal/console implements it over Remote Play.
@@ -27,9 +32,6 @@ type Console interface {
 	Standby(ctx context.Context, addr string, c ps5.Credentials) error
 	Home(ctx context.Context, addr string, c ps5.Credentials) error
 	Press(ctx context.Context, addr string, c ps5.Credentials, steps []Step) error
-	Type(ctx context.Context, addr string, c ps5.Credentials, text string, submit bool) error // fails when no keyboard is open
-	// WaitKeyboard waits until the console opens its on-screen keyboard (the ctrl KEYBOARD_OPEN message).
-	WaitKeyboard(ctx context.Context, addr string, c ps5.Credentials) error
 	Screenshot(ctx context.Context, addr string, c ps5.Credentials) ([]byte, error) // JPEG, ~1280x720
 }
 
@@ -52,13 +54,4 @@ type Env struct {
 	// PSN is nil when this build cannot talk to PSN: ps5_psn_link then says so, and ps5_apps lists only the apps the
 	// plugin has seen.
 	PSN PSN
-	// Now is the clock for "last launched"; time.Now when nil.
-	Now func() time.Time
-}
-
-func (e Env) now() time.Time {
-	if e.Now != nil {
-		return e.Now()
-	}
-	return time.Now()
 }

@@ -139,55 +139,6 @@ func TestRememberApp(t *testing.T) {
 	}
 }
 
-func TestMacro(t *testing.T) {
-	s := New(t.TempDir())
-	m, err := s.Macro()
-	if err != nil || !reflect.DeepEqual(m, DefaultMacro()) {
-		t.Fatalf("default macro = %+v, %v", m, err)
-	}
-	if err := m.Validate(); err != nil {
-		t.Errorf("the default macro is invalid: %v", err)
-	}
-
-	// Zero fields take the default; buttons are normalized.
-	set, err := s.SetMacro(Macro{SearchPath: []Step{{Button: "Share"}, {Button: "DOWN", WaitMS: 100}}, HomeWaitMS: 7})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if set.SearchPath[0].Button != ps5.ButtonCreate || set.SearchPath[1].Button != ps5.ButtonDown ||
-		set.HomeWaitMS != 7 || set.VerifyTimeoutMS != DefaultMacro().VerifyTimeoutMS ||
-		!reflect.DeepEqual(set.ResultPath, DefaultMacro().ResultPath) {
-		t.Errorf("stored macro %+v", set)
-	}
-	got, err := New(filepath.Dir(s.path)).Macro()
-	if err != nil || !reflect.DeepEqual(got, set) {
-		t.Errorf("Macro = %+v, %v\nwant %+v", got, err, set)
-	}
-
-	for name, bad := range map[string]Macro{
-		"unknown button": {SearchPath: []Step{{Button: "jump"}}},
-		"long hold":      {ResultPath: []Step{{Button: "cross", HoldMS: MaxHoldMS + 1}}},
-		"long wait":      {ResultPath: []Step{{Button: "cross", WaitMS: MaxStepWait + 1}}},
-		"too many steps": {SearchPath: make([]Step, MaxSteps+1)},
-		"slow keyboard":  {KeyboardTimeoutMS: maxKeyboard + 1},
-		"fast poll":      {PollIntervalMS: 1},
-		"negative wait":  {HomeWaitMS: -1},
-		"three crosses":  {ResultPath: []Step{{Button: "cross"}, {Button: "down"}, {Button: "cross"}, {Button: "cross"}}},
-	} {
-		if name == "too many steps" {
-			for i := range bad.SearchPath {
-				bad.SearchPath[i].Button = "up"
-			}
-		}
-		if _, err := s.SetMacro(bad); err == nil {
-			t.Errorf("%s: no error", name)
-		}
-	}
-	if again, _ := s.Macro(); !reflect.DeepEqual(again, set) {
-		t.Error("a rejected macro changed the stored one")
-	}
-}
-
 func TestStepJSON(t *testing.T) {
 	var steps []Step
 	if err := json.Unmarshal([]byte(`["down", {"button":"cross","hold_ms":200,"wait_ms":50}]`), &steps); err != nil {
@@ -222,11 +173,8 @@ func TestPSN(t *testing.T) {
 	if err != nil || !ok || got.AccountID != link.AccountID || got.RefreshToken != "refresh" || data.String() != string(link.Data) {
 		t.Errorf("PSN = %+v, %v, %v", got, ok, err)
 	}
-	// The link does not disturb the consoles or the macro, and the other way round.
+	// The link does not disturb the consoles, and the other way round.
 	if err := s.Add(living); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SetMacro(DefaultMacro()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, _ := s.PSN(); !ok {
@@ -234,5 +182,27 @@ func TestPSN(t *testing.T) {
 	}
 	if cs, _ := s.List(); len(cs) != 1 {
 		t.Error("the console was lost")
+	}
+}
+
+// TestOldMacroIgnored: a ps5.json of v0.1 with its launch macro still loads; the macro is dropped on the next write.
+func TestOldMacroIgnored(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"consoles":[{"id":"ps5","name":"Living room PS5","addr":"192.0.2.10","hostId":"AABB","credentials":{}}],` +
+		`"macro":{"search_path":[{"button":"triangle","hold":1}],"result_path":["cross"],"home_wait_ms":2000}}`
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir)
+	cs, err := s.List()
+	if err != nil || len(cs) != 1 || cs[0].Name != "Living room PS5" {
+		t.Fatalf("List = %+v, %v", cs, err)
+	}
+	if err := s.RememberApp("ps5", App{Name: "ASTRO BOT"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, FileName)) //nolint:gosec // a path from t.TempDir
+	if err != nil || strings.Contains(string(raw), "macro") || !strings.Contains(string(raw), "ASTRO BOT") {
+		t.Errorf("after a write: %s, %v", raw, err)
 	}
 }

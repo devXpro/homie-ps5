@@ -40,7 +40,6 @@ func init() {
 	readyTimeout = time.Second
 	readyRetry = 10 * time.Millisecond
 	busyRetry = 50 * time.Millisecond
-	keyboardGrace = 50 * time.Millisecond
 	captureTimeout = time.Second
 	closeGrace = 50 * time.Millisecond
 }
@@ -51,7 +50,6 @@ type fakeSession struct {
 
 	mu        sync.Mutex
 	calls     []string
-	keyboard  bool
 	ended     bool
 	closed    bool
 	active    int32 // commands running at once, for the turn test
@@ -88,6 +86,9 @@ func (s *fakeSession) Press(_ context.Context, steps []session.Step) error {
 	names := make([]string, len(steps))
 	for i, st := range steps {
 		names[i] = fmt.Sprintf("%s/%v/%v", st.Button, st.Hold, st.Wait)
+		if st.Retry {
+			names[i] += "/retry"
+		}
 	}
 	s.record("press " + strings.Join(names, " "))
 	return nil
@@ -101,46 +102,6 @@ func (s *fakeSession) Home(context.Context) error {
 func (s *fakeSession) Standby(context.Context) error {
 	s.record("standby")
 	return s.Close()
-}
-
-func (s *fakeSession) KeyboardOpen() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.keyboard
-}
-
-func (s *fakeSession) setKeyboard(open bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.keyboard = open
-}
-
-func (s *fakeSession) WaitKeyboard(ctx context.Context) error {
-	s.record("wait keyboard")
-	for {
-		if s.KeyboardOpen() {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-func (s *fakeSession) SetText(_ context.Context, text string) error {
-	if !s.KeyboardOpen() {
-		return &ps5.UserError{Msg: "No on-screen keyboard is open."}
-	}
-	s.record("set text " + text)
-	return nil
-}
-
-func (s *fakeSession) Submit(context.Context) error {
-	s.record("submit")
-	s.setKeyboard(false)
-	return nil
 }
 
 func (s *fakeSession) CantDisplay() bool { return false }
@@ -343,14 +304,14 @@ func TestSessionReusedThenClosedWhenIdle(t *testing.T) {
 	if err := f.c.Home(ctx, f.addr, alice); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.c.Press(ctx, f.addr, alice, []tools.Step{{Button: ps5.ButtonDown}, {Button: ps5.ButtonCross, Hold: time.Second, Wait: 2 * time.Second}}); err != nil {
+	if err := f.c.Press(ctx, f.addr, alice, []tools.Step{{Button: ps5.ButtonDown, Retry: true}, {Button: ps5.ButtonCross, Hold: time.Second, Wait: 2 * time.Second}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.open.count(); n != 1 {
 		t.Fatalf("%d sessions for two commands", n)
 	}
 	first := f.open.last(t)
-	want := []string{"home", "press down/0s/0s cross/1s/2s"}
+	want := []string{"home", "press down/0s/0s/retry cross/1s/2s"}
 	if got := first.Calls(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("calls %q, want %q", got, want)
 	}
@@ -538,8 +499,6 @@ func TestCommandsThatDoNotWake(t *testing.T) {
 	f := newFixture(t, ps5.StateStandby, Config{})
 	ctx := t.Context()
 	for name, err := range map[string]error{
-		"type":     f.c.Type(ctx, f.addr, alice, "Astro Bot", true),
-		"keyboard": f.c.WaitKeyboard(ctx, f.addr, alice),
 		"screenshot": func() error {
 			_, err := f.c.Screenshot(ctx, f.addr, alice)
 			return err
@@ -562,47 +521,6 @@ func TestConsoleOff(t *testing.T) {
 	}
 	if msg := userMsg(t, f.c.Standby(ctx, f.addr, alice)); !strings.Contains(msg, "does not answer") {
 		t.Errorf("Standby: %q", msg)
-	}
-}
-
-func TestType(t *testing.T) {
-	f := newFixture(t, ps5.StateOn, Config{})
-	ctx := t.Context()
-
-	// No keyboard: a UserError, after the grace wait (which enables the keyboard messages).
-	err := f.c.Type(ctx, f.addr, alice, "Astro Bot", true)
-	if msg := userMsg(t, err); !strings.Contains(msg, "No on-screen keyboard") {
-		t.Errorf("Type without a keyboard: %q", msg)
-	}
-	sess := f.open.last(t)
-	if got := sess.Calls(); fmt.Sprint(got) != "[wait keyboard]" {
-		t.Errorf("calls %q", got)
-	}
-
-	// A keyboard that opens during the grace wait is used.
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		sess.setKeyboard(true)
-	}()
-	if err := f.c.Type(ctx, f.addr, alice, "Astro Bot", true); err != nil {
-		t.Fatal(err)
-	}
-	// An open keyboard is typed into at once; without submit it stays open.
-	sess.setKeyboard(true)
-	if err := f.c.Type(ctx, f.addr, alice, "Astro", false); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"wait keyboard", "wait keyboard", "set text Astro Bot", "submit", "set text Astro"}
-	if got := sess.Calls(); fmt.Sprint(got) != fmt.Sprint(want) {
-		t.Errorf("calls %q, want %q", got, want)
-	}
-
-	// WaitKeyboard passes the caller's deadline on, which launch turns into its own sentence.
-	sess.setKeyboard(false)
-	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
-	defer cancel()
-	if err := f.c.WaitKeyboard(short, f.addr, alice); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("WaitKeyboard: %v", err)
 	}
 }
 
